@@ -776,7 +776,7 @@ fn code_mode_pages_feed_text_ranges_without_rendering_a_second_copy() {
     write(&path, "α hit\r\nβ hit\r\nγ");
     let invoke = |name, args| {
         let mut command = fastctx_command();
-        command.env("FASTCTX_STANDALONE", "1");
+        command.env("FASTCTX_LAZY_SHARED", "1");
         call_tool(command, name, args)["result"].clone()
     };
     let grep = |offset| {
@@ -808,6 +808,28 @@ fn code_mode_pages_feed_text_ranges_without_rendering_a_second_copy() {
     let result = invoke("inspect_local_file", data);
     assert_eq!(result["structuredContent"]["text"], "β hit\r\n");
     assert_eq!(result["structuredContent"]["nextOffset"], 3);
+
+    write(&path, "hit\n\n");
+    let batch = invoke(
+        "inspect_local_file",
+        json!({"files":[{"path":path},{"path":path,"offset":2}],"limit":1,"data":true}),
+    );
+    let files = &batch["structuredContent"]["files"];
+    assert_eq!(files[0]["totalLines"], 3);
+    assert_eq!(files[0]["nextOffset"], 2);
+    assert_eq!(files[1]["text"], "\n");
+    assert!(files[1]["nextOffset"].is_null());
+
+    write(&dir.path().join("other.txt"), "hit");
+    let both = invoke(
+        "grep",
+        json!({"path":dir.path(),"pattern":"hit","data":true,"output_mode":"content","head_limit":2}),
+    );
+    let page = &both["structuredContent"];
+    let matches = page["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 2);
+    assert_ne!(matches[0]["path"], matches[1]["path"]);
+    assert!(page["nextOffset"].is_null());
 }
 
 fn call_tool(mut command: Command, name: &str, arguments: Value) -> Value {

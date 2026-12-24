@@ -615,7 +615,7 @@ fn data_snapshot(
         .zip(decoded.truncated_per_line)
     {
         let row = json!({"seq":line.seq,"text":text,"truncated":truncated});
-        bytes += row.to_string().len() + 1;
+        bytes += crate::model::json_len(&row) + 1;
         if bytes > crate::model::DATA_BYTES {
             break;
         }

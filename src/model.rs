@@ -3,6 +3,24 @@
 /// Bound intermediate Code Mode payloads separately from GPT's text budget.
 pub(crate) const DATA_BYTES: usize = 1024 * 1024;
 
+/// Measure escaped JSON bytes without allocating a second copy of a row.
+pub(crate) fn json_len(value: &serde_json::Value) -> usize {
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Counter(0);
+    serde_json::to_writer(&mut count, value).expect("serializing a JSON value to a byte counter");
+    count.0
+}
+
 /// Rows are indivisible. Probe one extra row so nextOffset never guesses.
 pub(crate) struct DataPage {
     offset: usize,
@@ -14,6 +32,13 @@ pub(crate) struct DataPage {
 }
 
 impl DataPage {
+    pub(crate) fn oversized_row() -> std::io::Error {
+        std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            "One data row exceeds 1 MiB. Request less context or a smaller range.",
+        )
+    }
+
     pub(crate) fn new(offset: usize, limit: usize) -> Self {
         Self {
             offset,
@@ -33,25 +58,25 @@ impl DataPage {
             self.more = true;
             return false;
         }
-        let value = match row() {
-            Ok(row) => row,
+        match row() {
+            Ok(value) => {
+                self.bytes += json_len(&value) + 1;
+                if self.bytes <= DATA_BYTES {
+                    self.rows.push(value);
+                    return true;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => {}
             Err(e) => {
                 self.error = Some(e.to_string());
                 return false;
             }
-        };
-        self.bytes += value.to_string().len() + 1;
-        if self.bytes > DATA_BYTES {
-            self.more = true;
-            if self.rows.is_empty() {
-                self.error = Some(
-                    "One data row exceeds 1 MiB. Request less context or a smaller range.".into(),
-                );
-            }
-            return false;
         }
-        self.rows.push(value);
-        true
+        self.more = true;
+        if self.rows.is_empty() {
+            self.error = Some(Self::oversized_row().to_string());
+        }
+        false
     }
 
     pub(crate) fn finish(self, key: &str, skipped: usize) -> ToolResponse {

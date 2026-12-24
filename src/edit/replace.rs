@@ -448,7 +448,7 @@ fn data_report<'a>(
     let file_count = rows.len();
     let mut left = crate::model::DATA_BYTES;
     let mut fits = |v: &serde_json::Value| {
-        let size = v.to_string().len() + 1;
+        let size = crate::model::json_len(v) + 1;
         if size > left {
             return false;
         }

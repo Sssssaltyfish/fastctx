@@ -15,7 +15,7 @@ use crate::grep_sink::{
     CapturedLine, ContentEntry, ContentSpec, FileResult, GrepSearchPlan, GrepSinkError,
     LineMatchSpan, PlanSink,
 };
-use crate::model::ToolResponse;
+use crate::model::{DataPage, ToolResponse};
 use crate::operation::{
     OpError, OperationCtx, RequestWorkGuard, WorkCheckpoint, WorkCtx, WorkStop,
 };
@@ -65,7 +65,7 @@ pub enum OutputMode {
 /// Parameters for the grep tool.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct GrepRequest {
-    /// Code Mode only: {matches,nextOffset,skipped}. Content rows have path,line,text. Summary returns {count,files,skipped}.
+    /// Code Mode: {matches,nextOffset,skipped}. Content rows have path,line,text. Summary returns {count,files,skipped}.
     #[serde(default)]
     pub data: bool,
     /// The regular expression to search for (Rust regex syntax; escape literal braces like `interface\{\}`).
@@ -577,6 +577,9 @@ fn grep_files_with_budget_source_and_execution_unadapted(
     let probe_entry_limit = effective_head_limit.saturating_add(1);
 
     let mut results = Vec::new();
+    let mut data_page = request
+        .data
+        .then(|| DataPage::new(offset, effective_head_limit));
     let mut collected_entries = 0_usize;
     let mut skip_remaining = offset;
     let mut total_entries_seen = 0_usize;
@@ -704,17 +707,16 @@ fn grep_files_with_budget_source_and_execution_unadapted(
             {
                 fallback_usage.record(encoding);
             }
+            if mode == OutputMode::Content && exact_form {
+                // A retry already applied the live window, including any skipped entries.
+                total_entries_seen = total_entries_seen.saturating_add(outcome.entries_seen);
+                skip_remaining = skip_remaining.saturating_sub(outcome.entries_seen);
+            }
+            let Some(mut result) = outcome.result else {
+                return ControlFlow::Continue(());
+            };
             if mode == OutputMode::Content {
-                if exact_form {
-                    // The retried search already applied the live window, so
-                    // account for it exactly like the sequential loop did.
-                    total_entries_seen = total_entries_seen.saturating_add(outcome.entries_seen);
-                    skip_remaining = skip_remaining.saturating_sub(outcome.entries_seen);
-                    if let Some(result) = outcome.result {
-                        collected_entries = collected_entries.saturating_add(result.entry_count());
-                        results.push(result);
-                    }
-                } else if let Some(mut result) = outcome.result {
+                if !exact_form {
                     // Under the over-capture options every seen entry was
                     // selected, so entries[..start] is this file's share of
                     // the remaining offset and entries[start..end] is what a
@@ -726,22 +728,27 @@ fn grep_files_with_budget_source_and_execution_unadapted(
                     let end = available.min(start.saturating_add(need));
                     total_entries_seen = total_entries_seen.saturating_add(end);
                     skip_remaining = skip_remaining.saturating_sub(start);
-                    if end > start {
-                        result.trim_entries(start, end);
-                        collected_entries = collected_entries.saturating_add(end - start);
-                        results.push(result);
+                    if end == start {
+                        return ControlFlow::Continue(());
                     }
+                    result.trim_entries(start, end);
                 }
+                collected_entries = collected_entries.saturating_add(result.entry_count());
             } else {
-                let Some(result) = outcome.result else {
-                    return ControlFlow::Continue(());
-                };
                 total_entries_seen = total_entries_seen.saturating_add(1);
                 if skip_remaining > 0 {
                     skip_remaining -= 1;
                     return ControlFlow::Continue(());
                 }
                 collected_entries = collected_entries.saturating_add(1);
+            }
+            if let Some(rows) = &mut data_page {
+                // Each content result pins its file's entire snapshot. Materialize
+                // only this page's rows and let the snapshot drop on this iteration.
+                if !append_data_file(rows, &result, mode, &request) {
+                    return ControlFlow::Break(());
+                }
+            } else {
                 results.push(result);
             }
             if collected_entries >= probe_entry_limit {
@@ -757,6 +764,12 @@ fn grep_files_with_budget_source_and_execution_unadapted(
     if let Some(message) = failure {
         return ToolResponse::error(message);
     }
+    if let Some(rows) = data_page {
+        return rows.finish(
+            "matches",
+            skipped_files.entries.len() + skipped_files.unreachable_unlisted,
+        );
+    }
     let page = PageFormat {
         offset,
         head_limit: effective_head_limit,
@@ -770,9 +783,6 @@ fn grep_files_with_budget_source_and_execution_unadapted(
         single_file_target,
         operation: Some(&operation),
     };
-    if request.data {
-        return data_page(&results, mode, &request, &page);
-    }
     if results.is_empty() {
         return if total_entries_seen == 0 {
             zero_result(mode, &page)
@@ -1930,89 +1940,85 @@ fn build_content_plan(
     lines
 }
 
-fn data_page(
-    results: &[FileResult],
+fn append_data_file(
+    rows: &mut DataPage,
+    file: &FileResult,
     mode: OutputMode,
     request: &GrepRequest,
-    page: &PageFormat<'_>,
-) -> ToolResponse {
-    use serde_json::json;
-    let mut rows = crate::model::DataPage::new(page.offset, page.head_limit);
+) -> bool {
+    use serde_json::{Value, json};
+    let path = file.path();
+    if mode != OutputMode::Content {
+        return rows.push(|| {
+            Ok(if mode == OutputMode::Count {
+                json!({"path":path,"count":file.occurrence_count()})
+            } else {
+                json!(path)
+            })
+        });
+    }
     let (before, after) = requested_context(request);
-    'files: for file in results {
-        let path = file.path();
-        if mode != OutputMode::Content {
-            if !rows.push(|| {
-                Ok(if mode == OutputMode::Count {
-                    json!({"path":path,"count":file.occurrence_count()})
-                } else {
-                    json!(path)
-                })
-            }) {
-                break;
+    let content = file.content();
+    for &entry in &content.entries {
+        if !rows.push(|| {
+            let (line, end, occurrence) = match entry {
+                ContentEntry::MatchingLine(n) => (n, n, None),
+                ContentEntry::Occurrence {
+                    start_line,
+                    occurrence_index,
+                } => {
+                    let hit = &content.occurrences[&start_line][occurrence_index];
+                    (start_line, hit.end_line, Some(hit))
+                }
+            };
+            let lines = |first: usize, last: usize| -> io::Result<String> {
+                let mut s = String::new();
+                for n in first..=last {
+                    if n != first {
+                        s.push('\n');
+                    }
+                    let row = result_line(file, n)
+                        .ok_or_else(|| io::Error::other("Missing search line"))?;
+                    if row.byte_len() + s.len() > crate::model::DATA_BYTES {
+                        return Err(DataPage::oversized_row());
+                    }
+                    s.push_str(row.as_str()?);
+                }
+                Ok(s)
+            };
+            let text = match occurrence {
+                Some(hit) if request.only_matching.unwrap_or(false) => {
+                    let matched = hit.matched_text()?;
+                    if matched.len() > crate::model::DATA_BYTES {
+                        return Err(DataPage::oversized_row());
+                    }
+                    matched.to_owned()
+                }
+                _ => lines(line, end)?,
+            };
+            let mut row = json!({"path":path,"line":line});
+            row["text"] = Value::String(text);
+            if let Some(hit) = occurrence {
+                if let Some(span) = hit.line_spans.first() {
+                    row["column"] = json!(span.match_char_start + 1);
+                }
+                if end != line {
+                    row["endLine"] = json!(end);
+                }
             }
-            continue;
-        }
-        let content = file.content();
-        for &entry in &content.entries {
-            if !rows.push(|| {
-                let (line, end, occurrence) = match entry {
-                    ContentEntry::MatchingLine(n) => (n, n, None),
-                    ContentEntry::Occurrence {
-                        start_line,
-                        occurrence_index,
-                    } => {
-                        let hit = &content.occurrences[&start_line][occurrence_index];
-                        (start_line, hit.end_line, Some(hit))
-                    }
-                };
-                let lines = |first: usize, last: usize| -> io::Result<String> {
-                    let mut s = String::new();
-                    for n in first..=last {
-                        if n != first {
-                            s.push('\n');
-                        }
-                        let row = result_line(file, n)
-                            .ok_or_else(|| io::Error::other("Missing search line"))?;
-                        if row.byte_len() + s.len() > crate::model::DATA_BYTES {
-                            return Err(io::Error::other("Search line range exceeds 1 MiB"));
-                        }
-                        s.push_str(row.as_str()?);
-                    }
-                    Ok(s)
-                };
-                let text = match occurrence {
-                    Some(hit) if request.only_matching.unwrap_or(false) => {
-                        hit.matched_text()?.to_owned()
-                    }
-                    _ => lines(line, end)?,
-                };
-                let mut row = json!({"path":path,"line":line,"text":text});
-                if let Some(hit) = occurrence {
-                    if let Some(span) = hit.line_spans.first() {
-                        row["column"] = json!(span.match_char_start + 1);
-                    }
-                    if end != line {
-                        row["endLine"] = json!(end);
-                    }
-                }
-                let (start, stop) = context_range(line, end, before, after, content.total_lines);
-                if before > 0 {
-                    row["before"] = json!(lines(start, line - 1)?);
-                }
-                if after > 0 {
-                    row["after"] = json!(lines(end + 1, stop)?);
-                }
-                Ok(row)
-            }) {
-                break 'files;
+            let (start, stop) = context_range(line, end, before, after, content.total_lines);
+            if before > 0 {
+                row["before"] = Value::String(lines(start, line - 1)?);
             }
+            if after > 0 {
+                row["after"] = Value::String(lines(end + 1, stop)?);
+            }
+            Ok(row)
+        }) {
+            return false;
         }
     }
-    rows.finish(
-        "matches",
-        page.skipped_files.entries.len() + page.skipped_files.unreachable_unlisted,
-    )
+    true
 }
 
 fn requested_context(request: &GrepRequest) -> (usize, usize) {

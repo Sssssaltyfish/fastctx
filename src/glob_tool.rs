@@ -83,7 +83,7 @@ pub enum GlobOutputMode {
 /// Parameters for the glob tool.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct GlobRequest {
-    /// Code Mode only: return {files,nextOffset,skipped}. files contains paths or details objects.
+    /// Code Mode: return {files,nextOffset,skipped}. files contains paths or details objects.
     #[serde(default)]
     pub data: bool,
     /// Globs to match files, e.g. ["**/*.rs", "!tests/**"]. A leading `!` excludes and always wins; negative-only patterns list every other file.

@@ -1,8 +1,8 @@
 //! Decoded text for Code Mode. Preserve line endings, never render line numbers.
 use super::{BatchReadEntry, ReadRequest, read_file};
 use crate::encoding::{EncodingDecision, StreamDecodeFailure, validate_file_encoding};
-use crate::model::{DATA_BYTES, ToolContent, ToolResponse};
-use serde_json::json;
+use crate::model::{DATA_BYTES, ToolContent, ToolResponse, json_len};
+use serde_json::{Value, json};
 use std::path::Path;
 
 pub(super) fn batch(mut request: ReadRequest, entries: Vec<BatchReadEntry>) -> ToolResponse {
@@ -23,7 +23,7 @@ pub(super) fn batch(mut request: ReadRequest, entries: Vec<BatchReadEntry>) -> T
                 _ => return ToolResponse::error("Unexpected non-text batch result."),
             },
         };
-        bytes += file.to_string().len();
+        bytes += json_len(&file);
         if bytes > DATA_BYTES {
             return ToolResponse::error(
                 "Batch exceeds 1 MiB. Request fewer files or shorter ranges.",
@@ -31,7 +31,9 @@ pub(super) fn batch(mut request: ReadRequest, entries: Vec<BatchReadEntry>) -> T
         }
         files.push(file);
     }
-    ToolResponse::data(json!({"files": files}))
+    let mut batch = json!({});
+    batch["files"] = Value::Array(files);
+    ToolResponse::data(batch)
 }
 
 pub(super) fn read(path: &Path, display: &str, request: &ReadRequest) -> ToolResponse {
@@ -87,10 +89,17 @@ pub(super) fn read(path: &Path, display: &str, request: &ReadRequest) -> ToolRes
     let next = if overflow {
         Some(line)
     } else {
-        (end <= validated.total_lines).then_some(end)
+        // The line-numbered view counts an empty logical line after a final LF.
+        // That row has no bytes left to return in a raw text slice.
+        let last = validated
+            .total_lines
+            .saturating_sub(usize::from(validated.has_trailing_newline));
+        (end <= last).then_some(end)
     };
-    ToolResponse::data(
-        json!({"path":display,"text":text,"encoding":validated.detected.source_encoding.unwrap_or("utf-8"),
-        "offset":start,"totalLines":validated.total_lines,"nextOffset":next}),
-    )
+    let mut result = json!({
+        "path":display, "encoding":validated.detected.source_encoding.unwrap_or("utf-8"),
+        "offset":start, "totalLines":validated.total_lines, "nextOffset":next
+    });
+    result["text"] = Value::String(text);
+    ToolResponse::data(result)
 }
