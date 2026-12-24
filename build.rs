@@ -291,9 +291,12 @@ fn store_cached_archive(path: &Path, bytes: &[u8]) {
 /// seconds; widening a wait like this one only delays the report of a real outage,
 /// while keeping it tight reports a healthy build as broken.
 fn download(url: &str) -> ureq::Response {
+    // Respect the builder's proxy without changing the installed server's HTTP policy.
+    let agent = ureq::AgentBuilder::new().try_proxy_from_env(true).build();
     let mut attempt = 1;
     loop {
-        let error = match ureq::get(url)
+        let error = match agent
+            .get(url)
             .timeout(std::time::Duration::from_secs(150))
             .call()
         {
