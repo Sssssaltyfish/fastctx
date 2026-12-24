@@ -266,14 +266,10 @@ pub(crate) fn resolve_search_root(
     requirement: RootRequirement,
 ) -> Result<ResolvedRoot, String> {
     let parsed = match input {
-        Some(input) => parse_input_path(input).map_err(|error| error.to_string())?,
+        Some(input) => crate::paths::session_path(parse_input_path(input)?)?,
         None => crate::session::current_dir()
             .map_err(|error| format!("Cannot access the session working directory: {error}"))?,
     };
-
-    if input.is_some() && !parsed.is_absolute() {
-        return Err(missing_relative_search_path_message(&parsed));
-    }
 
     let metadata = root_metadata(&parsed).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
@@ -319,24 +315,6 @@ fn missing_absolute_search_path_message(parsed: &Path) -> String {
         display_path(parsed),
         current_dir_display()
     )
-}
-
-fn missing_relative_search_path_message(parsed: &Path) -> String {
-    let cwd = crate::session::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let resolved = cwd.join(parsed);
-    let mut note = format!(
-        "Note: the session working directory is {}.",
-        current_dir_display()
-    );
-    if fs::metadata(&resolved).is_ok()
-        && let Ok(absolute) = canonical_existing(&resolved)
-    {
-        note.push_str(&format!(
-            " Use the absolute path {}.",
-            display_path(&absolute)
-        ));
-    }
-    format!("Path does not exist: {}\n{note}", display_path(parsed))
 }
 
 fn current_dir_display() -> String {

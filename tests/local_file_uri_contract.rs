@@ -7,6 +7,7 @@ fn a_drive_shaped_file_uri_cannot_discard_its_remote_authority() {
         data: false,
         file_path: Some("file://example.com/C:/secret.txt".to_string()),
         files: None,
+        paths: None,
         offset: None,
         limit: None,
         pages: None,

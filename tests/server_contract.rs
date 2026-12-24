@@ -835,6 +835,47 @@ fn code_mode_pages_feed_text_ranges_without_rendering_a_second_copy() {
     assert!(page["nextOffset"].is_null());
 }
 
+#[test]
+fn search_paths_feed_reads_and_replacements_as_literal_session_files() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("a[1].txt");
+    let other = dir.path().join("a1.txt");
+    write(&target, "hit");
+    write(&other, "miss");
+    let invoke = |name, args| {
+        let mut command = fastctx_command();
+        command
+            .current_dir(dir.path())
+            .env("FASTCTX_LAZY_SHARED", "1");
+        call_tool(command, name, args)["result"].clone()
+    };
+    let hits = invoke("grep", json!({"pattern":"hit","path":".","data":true}));
+    let paths = &hits["structuredContent"]["matches"];
+    let read = invoke("inspect_local_file", json!({"paths":paths,"data":true}));
+    assert_eq!(
+        read["structuredContent"]["files"][0]["text"], "hit",
+        "{read}"
+    );
+    let replace = |paths: Value| {
+        invoke(
+            "replace",
+            json!({"path":".","paths":paths,"pattern":".+","replacement":"ok","data":true}),
+        )
+    };
+    for invalid in [json!([]), json!(["a[1].txt", "missing.txt"])] {
+        assert_eq!(replace(invalid)["isError"], true);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "hit");
+    }
+    assert_eq!(replace(paths.clone())["structuredContent"]["count"], 1);
+    assert_eq!(std::fs::read_to_string(other).unwrap(), "miss");
+    let read = invoke(
+        "inspect_local_file",
+        json!({"file_path":"a[1].txt","data":true}),
+    );
+    assert_eq!(read["structuredContent"]["text"], "ok");
+}
+
 fn call_tool(mut command: Command, name: &str, arguments: Value) -> Value {
     command
         .stdin(Stdio::piped())

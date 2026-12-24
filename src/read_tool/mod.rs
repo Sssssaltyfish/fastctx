@@ -16,8 +16,7 @@ use crate::binary::detect_binary_type;
 use crate::budget::{READ_TOKEN_BUDGET_ENV, tool_token_budget};
 use crate::model::ToolResponse;
 use crate::paths::{
-    canonical_existing, display_path, io_error_message, missing_read_file_message,
-    parse_local_path_input,
+    canonical_existing, display_path, io_error_message, local_target, missing_read_file_message,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -67,6 +66,9 @@ pub struct ReadRequest {
     /// 1–32 ordered text ranges across one or more files. Only limit and data may accompany files.
     #[schemars(length(min = 1, max = 32))]
     pub files: Option<Vec<BatchReadEntry>>,
+    /// Shorthand for files. Pass 1–32 path strings from glob.files or grep.matches.
+    #[schemars(length(min = 1, max = 32))]
+    pub paths: Option<Vec<String>>,
     /// First line (1-based).
     #[schemars(range(min = 1))]
     pub offset: Option<usize>,
@@ -105,7 +107,34 @@ pub struct BatchReadEntry {
 }
 
 /// Reads text, images, PDFs, or raw bytes and surfaces every expected failure explicitly.
-pub fn read_file(request: ReadRequest) -> ToolResponse {
+pub fn read_file(mut request: ReadRequest) -> ToolResponse {
+    if let Some(paths) = request.paths.take() {
+        if request.files.is_some() || request.file_path.is_some() {
+            return ToolResponse::error("Use paths instead of file_path or files.");
+        }
+        let mut entries = Vec::with_capacity(paths.len());
+        for path in paths {
+            // Search results may contain escaped native components. Never turn a
+            // lossy name into a request for a different file in the text reader.
+            let native = match crate::path_codec::parse_input_path(&path)
+                .and_then(crate::paths::session_path)
+            {
+                Ok(native) => native,
+                Err(error) => return ToolResponse::error(error),
+            };
+            let path = display_path(&native);
+            if crate::paths::parse_input_path(&path) != native {
+                return ToolResponse::error("Cannot represent a search path as a text filename.");
+            }
+            entries.push(BatchReadEntry {
+                path,
+                offset: None,
+                limit: None,
+                encoding: None,
+            });
+        }
+        request.files = Some(entries);
+    }
     match (request.file_path.as_deref(), request.files.as_ref()) {
         (Some(_), Some(_)) | (None, None) => {
             return ToolResponse::error("Provide exactly one of file_path or files.");
@@ -117,14 +146,11 @@ pub fn read_file(request: ReadRequest) -> ToolResponse {
         .file_path
         .as_deref()
         .expect("single-file shape was validated");
-    let parsed = match parse_local_path_input(file_path) {
+    let parsed = match local_target(file_path) {
         Ok(path) => path,
         Err(message) => return ToolResponse::error(message),
     };
     let input_display = display_path(&parsed);
-    if !parsed.is_absolute() {
-        return ToolResponse::error(missing_read_file_message(&input_display));
-    }
     let metadata = match fs::metadata(&parsed) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

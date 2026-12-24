@@ -214,7 +214,7 @@ impl FastCtxServer {
 
     #[tool(
         name = "grep",
-        description = "Search files with Rust regex (no lookaround). Respects .gitignore. Absolute paths, skip binary and undecodable files in directories. Continue Partial with offset.",
+        description = "Search files with Rust regex (no lookaround). Respects .gitignore. Returns absolute paths. Skips binary and undecodable files in directories. Continue Partial with offset.",
         annotations(
             title = "Search file contents",
             read_only_hint = true,

@@ -6,8 +6,8 @@ use crate::budget::{READ_TOKEN_BUDGET_ENV, TokenBudget, estimate_tokens, tool_to
 use crate::encoding::canonical_encoding_label;
 use crate::model::ToolResponse;
 use crate::paths::{
-    canonical_existing, display_path, io_error_message, is_local_file_uri_input,
-    missing_read_file_message, parse_input_path, parse_local_path_input,
+    canonical_existing, display_path, io_error_message, is_local_file_uri_input, local_target,
+    missing_read_file_message, parse_input_path,
 };
 use serde::Serialize;
 use std::collections::HashSet;
@@ -101,34 +101,21 @@ fn validate_entries(mut entries: Vec<BatchReadEntry>) -> Result<Vec<BatchReadEnt
             return Err("Invalid limit value: 0. Expected an integer >= 1.".to_string());
         }
         let from_uri = is_local_file_uri_input(&entry.path);
-        let parsed = parse_local_path_input(&entry.path)?;
+        let parsed = local_target(&entry.path)?;
         if let Some(encoding) = entry.encoding.as_deref()
             && let Err(rejection) = canonical_encoding_label(encoding)
         {
             return Err(rejection.message(""));
         }
-        // A relative entry is an existence problem, not a request-shape one, so it is
-        // reported in its own segment and never discards its neighbors. Keeping it out
-        // of canonicalization also stops it from resolving into a false duplicate.
         // The URL crate may spell a Windows file URI with an 8.3 component even when the
         // equivalent native input used its long name. Canonicalization expands that platform
         // alias; Unix keeps the URI's lexical symlink spelling so it matches the plain input.
-        let normalized_input_path = if cfg!(windows) && parsed.is_absolute() {
-            canonical_existing(&parsed).unwrap_or_else(|_| parsed.clone())
+        let key_path =
+            display_path(&canonical_existing(&parsed).unwrap_or_else(|_| parsed.clone()));
+        entry.path = if from_uri && cfg!(windows) {
+            key_path.clone()
         } else {
-            parsed.clone()
-        };
-        let normalized_input = display_path(&normalized_input_path);
-        let key_path = if parsed.is_absolute() {
-            canonical_existing(&parsed).unwrap_or_else(|_| parsed.clone())
-        } else {
-            parsed.clone()
-        };
-        let key_path = display_path(&key_path);
-        entry.path = if from_uri {
-            normalized_input
-        } else {
-            continuation_path(&entry.path)
+            display_path(&parsed)
         };
         #[cfg(windows)]
         let key_path = key_path.to_ascii_lowercase();
@@ -423,8 +410,4 @@ impl ContinuationEntry {
             encoding: entry.encoding.clone(),
         }
     }
-}
-
-fn continuation_path(input: &str) -> String {
-    display_path(&parse_input_path(input))
 }

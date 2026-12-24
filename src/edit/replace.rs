@@ -10,7 +10,7 @@ use crate::glob_filter::{GlobPatterns, PathGlobFilter};
 use crate::model::ToolResponse;
 use crate::skip_report::{SkipTally, terminal_with_skips};
 use regex::{Captures, Regex, RegexBuilder};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -59,7 +59,7 @@ pub(super) fn replace(
     };
     if request.path.is_empty() {
         return ToolResponse::error(
-            "The path parameter is required. Give the absolute file or directory to edit.",
+            "The path parameter is required. Give the file or directory to edit.",
         );
     }
     let root = match resolve_root(&request.path) {
@@ -95,10 +95,34 @@ pub(super) fn replace(
         Ok(glob) => glob,
         Err(error) => return ToolResponse::error(error),
     };
-    let collected = match crate::traversal::collect_project_candidates(&root, glob.as_ref(), None) {
-        Ok(collected) => collected,
-        Err(error) => return ToolResponse::error(error),
-    };
+    let mut collected =
+        match crate::traversal::collect_project_candidates(&root, glob.as_ref(), None) {
+            Ok(collected) => collected,
+            Err(error) => return ToolResponse::error(error),
+        };
+    if let Some(paths) = &request.paths {
+        if single_file || !(1..=MAX_CANDIDATES).contains(&paths.len()) {
+            return ToolResponse::error("paths requires a directory and 1–10000 exact files.");
+        }
+        // Intersect with the normal walk. Never interpret a literal filename as a glob,
+        // or write a partial selection if an input is missing, ignored or outside the root.
+        let mut selected = BTreeSet::new();
+        for path in paths {
+            match crate::path_codec::parse_input_path(path).and_then(crate::paths::session_path) {
+                Ok(file) => {
+                    selected.insert(file);
+                }
+                Err(error) => return ToolResponse::error(error),
+            }
+        }
+        collected.items.retain(|item| selected.remove(&item.native));
+        if let Some(missing) = selected.first() {
+            return ToolResponse::error(format!(
+                "Not in replacement candidates: {}. Nothing was written.",
+                crate::path_codec::display_path(missing)
+            ));
+        }
+    }
     // Paths the walk never entered hide an unknown number of files. For a tool
     // that writes, that is a coverage hole, not a footnote.
     let unreachable_issues = collected
@@ -910,9 +934,9 @@ fn build_glob(patterns: Option<&GlobPatterns>) -> Result<Option<PathGlobFilter>,
 }
 
 fn resolve_root(input: &str) -> Result<PathBuf, String> {
-    let parsed = crate::paths::parse_local_path_input(input)?;
+    let parsed = crate::paths::local_target(input)?;
     let input_display = crate::paths::display_path(&parsed);
-    if !parsed.is_absolute() || !parsed.exists() {
+    if !parsed.exists() {
         return Err(crate::paths::missing_search_path_message(&input_display));
     }
     fs::metadata(&parsed).map_err(|error| crate::paths::io_error_message(&parsed, &error))?;

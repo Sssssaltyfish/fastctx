@@ -44,6 +44,11 @@ pub struct ReplaceRequest {
         "File or directory to edit."
     ))]
     pub path: String,
+    /// Restrict a directory to exact files from glob.files or grep.matches. Paths relative to session cwd.
+    #[serde(default, deserialize_with = "explicit_paths")]
+    #[schemars(with = "Option<Vec<String>>")]
+    #[schemars(length(min = 1, max = 10000))]
+    pub paths: Option<Vec<String>>,
     /// Filter candidate files.
     #[schemars(description = crate::model_guidance::GLOB_GUIDANCE)]
     // Published as a plain string array; see the note on GlobRequest::pattern. (2026-08-17)
@@ -63,6 +68,11 @@ pub struct ReplaceRequest {
     pub encoding: Option<String>,
     /// Directory fallback for uncertain encodings.
     pub fallback_encoding: Option<String>,
+}
+
+// A null selection must never widen an intended batch to the entire directory.
+fn explicit_paths<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
+    Vec::deserialize(d).map(Some)
 }
 
 /// Stateful replacement service sharing in-process locks across concurrent calls.
@@ -153,6 +163,7 @@ mod tests {
             replacement: Some(replacement.to_string()),
             edits: None,
             path: crate::paths::display_path(path),
+            paths: None,
             glob: None,
             literal: None,
             case_insensitive: None,

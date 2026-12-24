@@ -1,7 +1,7 @@
 //! Single-source prose for routing local-file work into the model-visible tool surface.
 
 /// Shared path-shape contract used by every file tool's path field.
-pub(crate) const LOCAL_PATH_INPUT_GUIDANCE: &str = "Absolute path.";
+pub(crate) const LOCAL_PATH_INPUT_GUIDANCE: &str = "Absolute path or session-relative.";
 
 /// Shared by file discovery, search and replacement.
 pub(crate) const GLOB_GUIDANCE: &str = r#"File globs, e.g. ["**/*.rs", "!tests/**"]. Exclusions win. With only exclusions, include everything else."#;
@@ -17,10 +17,10 @@ pub(crate) fn local_path_description(context: &str) -> String {
     format!("{LOCAL_PATH_INPUT_GUIDANCE} {context}")
 }
 
-/// Keep the response contract next to the flag in each deferred tool schema.
+/// Keep the response contract next to the flag in each tool schema.
 pub(crate) fn data_description(shape: &str) -> String {
     format!(
-        "True for JS processing, omit for display. Check isError, then use structuredContent {shape}"
+        "Code Mode only. Omit for display. If true, check isError then use structuredContent {shape}"
     )
 }
 

@@ -10,6 +10,7 @@ fn request(path: &std::path::Path, pages: Option<&str>, mode: Option<&str>) -> R
         data: false,
         file_path: Some(normalized(path)),
         files: None,
+        paths: None,
         offset: None,
         limit: None,
         pages: pages.map(str::to_string),
