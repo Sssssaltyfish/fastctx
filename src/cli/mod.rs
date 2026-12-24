@@ -93,9 +93,11 @@ enum Command {
     /// Internal short-lived control-center detach bootstrap.
     #[command(hide = true)]
     RuntimeBootstrap,
-    /// Internal per-user control center.
-    #[command(hide = true)]
+    /// Run the shared engine in the foreground, independently of MCP client lifetimes.
     RuntimeHost {
+        /// Stay available until stopped, even with no clients.
+        #[arg(long, conflicts_with = "idle_timeout_ms")]
+        resident: bool,
         /// Test-only idle override; production bootstraps always use ten minutes.
         #[arg(long, hide = true)]
         idle_timeout_ms: Option<u64>,
@@ -195,10 +197,12 @@ async fn run_cli(cli: Cli) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Some(Command::RuntimeHost {
+            resident,
             idle_timeout_ms,
             maintenance_interval_ms,
         }) => {
-            crate::runtime::run_host_entry(idle_timeout_ms, maintenance_interval_ms).await?;
+            crate::runtime::run_host_entry(idle_timeout_ms, maintenance_interval_ms, resident)
+                .await?;
             Ok(ExitCode::SUCCESS)
         }
         #[cfg(unix)]

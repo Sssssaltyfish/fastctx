@@ -58,14 +58,13 @@ pub(crate) fn capture_proxy_environment() -> Result<SessionEnvironment, String> 
     SessionEnvironment::capture()
 }
 
-/// Hosts that own their entire child process tree can opt out of sharing.
-/// A short-lived discovery client must never take another client's engine
-/// down with it. Apply the same selection on initial connect and recovery.
+/// Connect to the per-user, per-build control center, or start it on demand.
 pub(crate) async fn connect_or_start(
     options: ServerOptions,
     environment: &SessionEnvironment,
     host: Option<ProcessIdentity>,
 ) -> Result<BoxedStream, String> {
+    // Respect explicit isolation in existing, manually managed profiles.
     if environment.var("FASTCTX_STANDALONE").as_deref() == Ok("1") {
         return start_in_process(options, environment, host).await;
     }
@@ -115,10 +114,8 @@ pub(crate) async fn connect_or_start(
 
 /// Runs a control-center session inside the proxy itself.
 ///
-/// This is the engine of last resort. It costs this session its own search executor instead of a
-/// shared one, which is exactly the cost the shared control center exists to avoid — but a session
-/// that cannot reach the shared runtime has only two remaining options, and losing the host's MCP
-/// transport is the worse one.
+/// Used for metadata discovery before the first tool call, explicit isolation,
+/// or as a fallback if the shared runtime cannot be reached.
 async fn start_in_process(
     options: ServerOptions,
     environment: &SessionEnvironment,
@@ -389,6 +386,7 @@ impl HostState {
 pub(crate) async fn run_host_entry(
     idle_timeout_ms: Option<u64>,
     maintenance_interval_ms: Option<u64>,
+    resident: bool,
 ) -> Result<(), String> {
     let environment = SessionEnvironment::capture()?;
     let endpoint = endpoint_for(&environment)?;
@@ -422,7 +420,7 @@ pub(crate) async fn run_host_entry(
     let monitor = tokio::spawn(monitor_idle(
         Arc::clone(&state),
         shutdown.clone(),
-        idle_timeout,
+        (!resident).then_some(idle_timeout),
         idle_candidate_tx,
     ));
     let maintenance = tokio::spawn(monitor_maintenance(
@@ -593,7 +591,7 @@ async fn serve_connection(
     {
         return;
     }
-    let (mut reader, writer) = split(stream);
+    let (mut reader, mut writer) = split(stream);
     // Requests arrive framed so the proxy can mark the end of input; the MCP server reads the
     // plain stream that comes back out, and the sink closing is what it sees as EOF.
     let (requests, mut request_sink) = tokio::io::simplex(protocol::MAX_REQUEST_FRAME_BYTES);
@@ -603,6 +601,10 @@ async fn serve_connection(
         }
         drop(request_sink);
     });
+    let Ok(requests) = protocol::negotiate_stdio(requests, &mut writer).await else {
+        unframe.abort();
+        return;
+    };
     let service = match FastCtxServer::with_session_and_runtime(handshake.options, session, runtime)
         .serve((requests, writer))
         .await
@@ -649,9 +651,14 @@ async fn end_service<T>(waiting: &mut tokio::task::JoinHandle<T>) {
 async fn monitor_idle(
     state: Arc<HostState>,
     shutdown: CancellationToken,
-    idle_timeout: Duration,
+    idle_timeout: Option<Duration>,
     candidate: tokio::sync::mpsc::Sender<()>,
 ) {
+    let Some(idle_timeout) = idle_timeout else {
+        // Keep the channel open, but never propose idle shutdown.
+        shutdown.cancelled().await;
+        return;
+    };
     let interval = idle_timeout
         .div_f64(4.0)
         .clamp(Duration::from_millis(50), Duration::from_secs(30));

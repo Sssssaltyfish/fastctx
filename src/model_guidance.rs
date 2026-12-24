@@ -1,11 +1,5 @@
 //! Single-source prose for routing local-file work into the model-visible tool surface.
 
-/// Positive routing shared by the host guidance file and every fresh MCP connection.
-pub(crate) const LOCAL_FILE_ROUTE_GUIDANCE: &str = concat!(
-    "Use absolute paths. Omit data for direct calls. In Code Mode,\n",
-    "set data=true for structuredContent, check isError and emit only relevant results."
-);
-
 /// Shared path-shape contract used by every file tool's path field.
 pub(crate) const LOCAL_PATH_INPUT_GUIDANCE: &str = "Absolute path.";
 
@@ -39,5 +33,7 @@ pub(crate) fn server_instructions(enable_shell: bool) -> String {
     } else {
         "Local-file tools: inspect_local_file, grep, glob, and replace."
     };
-    format!("{tools} {}", LOCAL_FILE_ROUTE_GUIDANCE.replace('\n', " "))
+    format!(
+        "{tools} Omit data for readable results. For programmatic use set data=true, check isError, then use structuredContent."
+    )
 }

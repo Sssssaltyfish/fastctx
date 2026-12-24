@@ -4,7 +4,36 @@ use crate::process_identity::ProcessIdentity;
 use crate::server::ServerOptions;
 use crate::session::SessionEnvironment;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+
+/// Codex probes stateless MCP before attempting the session protocol. This
+/// version of rmcp expects initialize first and closes on any other request.
+/// Reject the probe without closing the transport or losing pipelined input.
+pub(super) async fn negotiate_stdio<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+    requests: R,
+    writer: &mut W,
+) -> std::io::Result<tokio::io::Chain<std::io::Cursor<Vec<u8>>, BufReader<R>>> {
+    let mut input = BufReader::new(requests);
+    let mut first = Vec::new();
+    (&mut input)
+        .take(MAX_REQUEST_FRAME_BYTES as u64)
+        .read_until(b'\n', &mut first)
+        .await?;
+    if first.ends_with(b"\n")
+        && let Ok(probe) = serde_json::from_slice::<serde_json::Value>(&first)
+        && probe["method"] == "server/discover"
+        && let Some(id) = probe.get("id")
+    {
+        let reply = serde_json::json!({
+            "jsonrpc":"2.0", "id":id,
+            "error":{"code":-32601, "message":"Method not found"}
+        });
+        writer.write_all(format!("{reply}\n").as_bytes()).await?;
+        writer.flush().await?;
+        first.clear();
+    }
+    Ok(std::io::Cursor::new(first).chain(input))
+}
 
 const PROTOCOL_VERSION: u32 = 2;
 const MAX_HANDSHAKE_BYTES: usize = 16 * 1024 * 1024;
@@ -267,6 +296,23 @@ mod tests {
     use crate::session::SessionEnvironment;
     use std::ffi::OsString;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn discovery_probe_keeps_the_following_initialize_on_the_same_stream() {
+        let probe = b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"server/discover\"}\n";
+        let init = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n";
+        let mut answer = Vec::new();
+        let bytes = [probe.as_slice(), init].concat();
+        let mut input = super::negotiate_stdio(&bytes[..], &mut answer)
+            .await
+            .unwrap();
+        let error: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+        assert_eq!(error["id"], 0);
+        assert_eq!(error["error"]["code"], -32601);
+        let mut rest = Vec::new();
+        input.read_to_end(&mut rest).await.unwrap();
+        assert_eq!(rest, init);
+    }
 
     #[tokio::test]
     async fn handshake_is_framed_without_consuming_following_mcp_bytes() {

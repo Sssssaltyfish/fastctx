@@ -57,6 +57,39 @@ fn unavailable_control_center_falls_back_before_stdin_is_consumed_and_reports_it
 }
 
 #[test]
+fn listing_tools_never_owns_the_lazy_engine_and_active_sessions_share_it() {
+    let _serial = runtime_guard();
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("project");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::write(workspace.join("probe.txt"), "found").unwrap();
+    let log = temp.path().join("events");
+    let open = || {
+        let mut command = server_command(&home, &workspace, &log);
+        command.env("FASTCTX_LAZY_SHARED", "1");
+        McpSession::start(command)
+    };
+    let mut discovery = open();
+    assert!(discovery.list_tools().iter().any(|name| name == "grep"));
+    let mut first = open();
+    assert!(host_start_pids(&log).is_empty());
+    let search = |client: &mut McpSession| {
+        let reply = client.call("grep", serde_json::json!({"pattern":"found"}));
+        assert!(mcp_text(&reply).contains("probe.txt"), "{reply}");
+    };
+    search(&mut first);
+    let hosts = host_start_pids(&log);
+    assert_eq!(hosts.len(), 1);
+    drop(discovery);
+    let mut second = open();
+    search(&mut second);
+    assert_eq!(host_start_pids(&log), hosts);
+    drop((first, second));
+    terminate_process(hosts[0]);
+}
+
+#[test]
 fn one_hundred_cold_proxies_start_exactly_one_control_center() {
     let _serial = runtime_guard();
     let temp = tempfile::tempdir().unwrap();

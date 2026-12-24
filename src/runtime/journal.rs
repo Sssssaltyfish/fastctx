@@ -129,6 +129,20 @@ impl SessionJournal {
         self.forwarded
     }
 
+    /// Stop buffering at the first tool call or an oversized line.
+    pub(super) fn needs_executor(line: &[u8]) -> bool {
+        !line.ends_with(b"\n") || envelope_head(line).method.as_deref() == Some("tools/call")
+    }
+
+    pub(super) fn can_handoff(&self) -> bool {
+        self.initialize.is_some()
+            && self.unanswered.is_empty()
+            && !self.tracking_lost
+            && self.prologue_lost.is_none()
+            && self.answer_line.bytes.is_empty()
+            && !self.partial_request_lost
+    }
+
     /// Records request bytes on their way to the engine. Call before writing them.
     pub(super) fn observe_request_bytes(&mut self, chunk: &[u8]) {
         self.forwarded = true;

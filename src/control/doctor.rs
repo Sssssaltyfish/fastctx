@@ -691,8 +691,8 @@ fn missing_receipt_keys(
             });
         }
     }
-    if env.get("FASTCTX_STANDALONE").is_none() {
-        missing.push("mcp_servers.fastctx.env.FASTCTX_STANDALONE");
+    if env.get("FASTCTX_LAZY_SHARED").is_none() {
+        missing.push("mcp_servers.fastctx.env.FASTCTX_LAZY_SHARED");
     }
     missing
 }

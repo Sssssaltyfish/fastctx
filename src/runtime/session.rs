@@ -22,7 +22,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf, split};
+use tokio::io::{
+    AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf, split,
+};
 
 /// Gap between engine acquisition rounds once both the shared control center and the in-process
 /// engine have failed. Reaching a second round means the machine cannot host either, which no
@@ -42,19 +44,25 @@ pub(crate) async fn run_proxy_session(
     parent: Option<Option<ProcessIdentity>>,
 ) -> Result<ExitCode, String> {
     let host = parent.clone().flatten();
-    // The first engine is acquired before stdin is touched, so a control center that cannot serve
-    // this session degrades without ever consuming an MCP request.
-    let stream = match connect_or_start(options, &environment, host.clone()).await {
-        Ok(stream) => stream,
-        Err(error) => {
-            eprintln!(
-                "fastctx: control center unavailable ({error}); falling back to a full standalone MCP server."
-            );
-            start_in_process(options, &environment, host.clone()).await?
+    // A discovery-only client must not become the owner of the shared process
+    // in a Windows kill-on-close job. The local router creates no Rayon workers.
+    let discovery = environment.var("FASTCTX_LAZY_SHARED").as_deref() == Ok("1");
+    let stream = if discovery {
+        start_in_process(options, &environment, host.clone()).await?
+    } else {
+        match connect_or_start(options, &environment, host.clone()).await {
+            Ok(stream) => stream,
+            Err(error) => {
+                eprintln!(
+                    "fastctx: control center unavailable ({error}); falling back to a full standalone MCP server."
+                );
+                start_in_process(options, &environment, host.clone()).await?
+            }
         }
     };
     let session = ProxySession {
-        stdin: DetachedStdin::start()?,
+        discovery,
+        stdin: BufReader::new(DetachedStdin::start()?),
         stdout: tokio::io::stdout(),
         journal: SessionJournal::new(),
         options,
@@ -95,7 +103,8 @@ enum Recovery {
 
 /// Everything that outlives an individual engine link.
 struct ProxySession {
-    stdin: DetachedStdin,
+    discovery: bool,
+    stdin: BufReader<DetachedStdin>,
     stdout: tokio::io::Stdout,
     journal: SessionJournal,
     options: ServerOptions,
@@ -113,7 +122,7 @@ impl ProxySession {
         mut link: EngineLink,
         parent: Option<Option<ProcessIdentity>>,
     ) -> Result<ExitCode, String> {
-        let mut signals = SessionSignals::new(parent, &self.stdin);
+        let mut signals = SessionSignals::new(parent, self.stdin.get_ref());
         let result = loop {
             match self.pump(&mut link, &mut signals).await {
                 LinkOutcome::SessionEnded(result) => break result,
@@ -130,7 +139,7 @@ impl ProxySession {
 
     /// Moves bytes between the host and one engine link until either the session or the link ends.
     async fn pump(&mut self, link: &mut EngineLink, signals: &mut SessionSignals) -> LinkOutcome {
-        let mut request_buffer = vec![0_u8; protocol::MAX_REQUEST_FRAME_BYTES];
+        let mut request_buffer = Vec::with_capacity(protocol::MAX_REQUEST_FRAME_BYTES);
         let mut answer_buffer = vec![0_u8; ANSWER_CHUNK_BYTES];
         let mut drain_deadline: Option<tokio::time::Instant> = None;
         loop {
@@ -140,6 +149,7 @@ impl ProxySession {
                 journal,
                 input_closed,
                 resynchronising,
+                discovery,
                 ..
             } = &mut *self;
             tokio::select! {
@@ -150,7 +160,7 @@ impl ProxySession {
                 () = &mut signals.parent_exit => return LinkOutcome::SessionEnded(Ok(())),
                 () = &mut signals.termination => return LinkOutcome::SessionEnded(Ok(())),
                 () = drain_backstop(drain_deadline) => return LinkOutcome::SessionEnded(Ok(())),
-                read = stdin.read(&mut request_buffer), if !*input_closed => match read {
+                read = read_request(stdin, &mut request_buffer, *discovery), if !*input_closed => match read {
                     Err(error) => {
                         return LinkOutcome::SessionEnded(
                             Err(format!("Cannot read MCP stdin: {error}")),
@@ -185,18 +195,32 @@ impl ProxySession {
                         if chunk.is_empty() {
                             continue;
                         }
-                        journal.observe_request_bytes(chunk);
+                        if *discovery && SessionJournal::needs_executor(chunk) {
+                            // Keep pipelined discovery local if a reply is outstanding.
+                            // Never switch engines once a tool has run.
+                            *discovery = false;
+                            if journal.can_handoff() {
+                                match self.acquire_engine(true).await {
+                                    Ok(shared) => *link = shared,
+                                    Err(error) => eprintln!("fastctx: using local session after handoff failed: {error}"),
+                                }
+                            }
+                        }
+                        self.journal.observe_request_bytes(chunk);
                         match protocol::write_request_frame(&mut link.writer, chunk).await {
-                            Ok(()) => journal.mark_delivered(),
+                            Ok(()) => self.journal.mark_delivered(),
                             Err(failure) => {
                                 if failure.reached_engine {
-                                    journal.mark_delivered();
+                                    self.journal.mark_delivered();
                                 }
                                 return LinkOutcome::LinkLost(format!(
                                     "The FastCtx engine stopped accepting requests: {}",
                                     failure.error
                                 ));
                             }
+                        }
+                        if self.discovery {
+                            request_buffer.clear();
                         }
                     }
                 },
@@ -225,6 +249,7 @@ impl ProxySession {
 
     /// Closes out the calls a failed engine can no longer answer, then links a replacement.
     async fn recover(&mut self, reason: String, signals: &mut SessionSignals) -> Recovery {
+        self.discovery = false;
         if self.input_closed {
             // After the host closed stdin, an engine that stops answering is the end of a session
             // that was already ending. There is nothing left to reconnect for.
@@ -386,6 +411,27 @@ impl ProxySession {
         }
         Ok(())
     }
+}
+
+/// During discovery, route each line before forwarding any of its bytes.
+/// rmcp can execute a complete JSON value at EOF even without the trailing
+/// newline. Never leave such a prefix on the old link during handoff.
+async fn read_request(
+    stdin: &mut BufReader<DetachedStdin>,
+    buffer: &mut Vec<u8>,
+    discovery: bool,
+) -> std::io::Result<usize> {
+    let limit = protocol::MAX_REQUEST_FRAME_BYTES;
+    if !discovery {
+        buffer.resize(limit, 0);
+        return stdin.read(buffer).await;
+    }
+    // read_until retains any bytes read when another select! branch wins.
+    stdin
+        .take((limit - buffer.len()) as u64)
+        .read_until(b'\n', buffer)
+        .await?;
+    Ok(buffer.len())
 }
 
 /// Writes one message to the host and flushes it, because a buffered answer is an unanswered one.

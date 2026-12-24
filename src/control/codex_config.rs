@@ -92,6 +92,8 @@ pub fn apply(original: &[u8], expected: &ExpectedConfig) -> Result<ApplyEdit, St
             "enabled",
             "enabled_tools",
             "disabled_tools",
+            "omit_tools_from",
+            "tool_input_schema_max_bytes",
             "default_tools_approval_mode",
             "tools",
         ] {
@@ -453,7 +455,7 @@ fn build_fastctx_table(expected: &ExpectedConfig) -> Table {
     table.insert("startup_timeout_sec", value(STARTUP_TIMEOUT_SECONDS));
     table.insert("tool_timeout_sec", value(TOOL_TIMEOUT_SECONDS));
     let mut env = Table::new();
-    env.insert("FASTCTX_STANDALONE", value("1"));
+    env.insert("FASTCTX_LAZY_SHARED", value("1"));
     env.insert("FASTCTX_TOKEN_BUDGET", value(global.to_string()));
     insert_tool_budget(
         &mut env,
@@ -683,7 +685,7 @@ fn check_env(
     global: usize,
     drift: &mut Vec<String>,
 ) {
-    check_env_value(env, "FASTCTX_STANDALONE", Some(1), drift);
+    check_env_value(env, "FASTCTX_LAZY_SHARED", Some(1), drift);
     check_env_value(env, "FASTCTX_TOKEN_BUDGET", Some(global), drift);
     check_env_value(
         env,

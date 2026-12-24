@@ -241,14 +241,13 @@ fn apply_status_and_unapply_cover_both_shell_states() {
         }
         assert_eq!(args, expected_args, "{config}");
         assert!(!config.contains("mcp__fastctx"));
-        assert!(config.contains("FASTCTX_STANDALONE"));
+        assert!(config.contains("FASTCTX_LAZY_SHARED"));
         assert!(!config.contains("approval_mode"), "{config}");
 
         let agents = std::fs::read_to_string(codex.join("AGENTS.md")).unwrap();
         assert_eq!(agents.matches("<!-- fastctx:begin -->").count(), 1);
         assert_eq!(agents.matches("<!-- fastctx:end -->").count(), 1);
-        assert_eq!(agents.contains("### Shell commands"), fastshell);
-        assert!(agents.contains("### Batch replacement"), "{agents}");
+        assert_eq!(agents.contains("FastCtx Bash"), fastshell);
         assert!(agents.contains("FastCtx's `replace`"), "{agents}");
         for removed in ["copy", "cut", "paste", "clips", "drop"] {
             assert!(!agents.contains(&format!("`{removed}`")));
@@ -388,8 +387,7 @@ fn apply_migrates_owned_three_server_config_and_legacy_agents_blocks_atomically(
     assert!(agents.ends_with("\nuser suffix\n"), "{agents}");
     assert!(!agents.contains("<!-- fastread:begin -->"), "{agents}");
     assert_eq!(agents.matches("<!-- fastctx:begin -->").count(), 1);
-    assert!(agents.contains("### Shell commands"), "{agents}");
-    assert!(agents.contains("### Batch replacement"), "{agents}");
+    assert!(agents.contains("FastCtx Bash"), "{agents}");
     assert!(agents.contains("FastCtx's `replace`"), "{agents}");
     assert!(!agents.contains("mcp__fastctx__copy"), "{agents}");
     assert!(!agents.contains("mcp__fastctx__paste"), "{agents}");
