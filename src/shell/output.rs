@@ -4,10 +4,12 @@ use crate::budget::{
     JOB_OUTPUT_TOKEN_BUDGET_ENV, RUN_TOKEN_BUDGET_ENV, TokenBudget, estimate_tokens, token_budget,
     tool_token_budget, tool_token_budget_for_required,
 };
-use crate::model::ToolResponse;
+use crate::model::{DATA_BYTES, ToolResponse};
 use crate::shell::apply_patch_hint;
 use crate::shell::buffer::{BufferedLine, LineRing};
-use crate::shell::encoding::{EncodedLine, OutputEncoding, decode_run, run_garble_note};
+use crate::shell::encoding::{
+    EncodedLine, OutputEncoding, decode_run, decode_stream, run_garble_note,
+};
 use crate::shell::normalize::StreamNormalizer;
 use std::io::Read;
 
@@ -53,6 +55,40 @@ pub(crate) fn capture_foreground(mut reader: impl Read) -> std::io::Result<Captu
         output.ring.push(line);
     }
     Ok(output)
+}
+
+pub(super) struct DataStream {
+    pub(super) text: String,
+    pub(super) truncated: bool,
+    pub(super) lossy: bool,
+}
+
+/// Keep the prefix of each stream independently. Continue draining after the
+/// limit so a verbose child still reaches its natural exit without a broken pipe.
+pub(super) fn capture_stream(
+    mut reader: impl Read,
+    encoding: Option<OutputEncoding>,
+) -> std::io::Result<DataStream> {
+    let mut bytes = Vec::new();
+    reader
+        .by_ref()
+        .take(DATA_BYTES as u64)
+        .read_to_end(&mut bytes)?;
+    let mut truncated = std::io::copy(&mut reader, &mut std::io::sink())? > 0;
+    let (mut text, lossy) = decode_stream(&bytes, encoding);
+    if text.len() > DATA_BYTES {
+        truncated = true;
+        let mut end = DATA_BYTES;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    Ok(DataStream {
+        text,
+        truncated,
+        lossy,
+    })
 }
 
 /// Rejects an unusably small run budget before a command can cause side effects.
@@ -139,21 +175,12 @@ pub(crate) fn format_foreground(
     exit_code: i32,
     timeout_ms: Option<u64>,
     encoding: Option<OutputEncoding>,
-    data_duration_ms: Option<u128>,
 ) -> ToolResponse {
     let budget = match run_token_budget() {
         Ok(budget) => budget,
         Err(error) => return ToolResponse::error(error),
     };
-    format_foreground_with_budget(
-        output,
-        command,
-        exit_code,
-        timeout_ms,
-        encoding,
-        budget,
-        data_duration_ms,
-    )
+    format_foreground_with_budget(output, command, exit_code, timeout_ms, encoding, budget)
 }
 
 fn format_foreground_with_budget(
@@ -163,7 +190,6 @@ fn format_foreground_with_budget(
     timeout_ms: Option<u64>,
     encoding: Option<OutputEncoding>,
     budget: TokenBudget,
-    data_duration_ms: Option<u128>,
 ) -> ToolResponse {
     let retained = output.retained_lines();
     let encoded = retained
@@ -180,23 +206,6 @@ fn format_foreground_with_budget(
     let lines = decoded.lines;
     let total = output.total_lines();
     let dropped = output.dropped_lines();
-    if let Some(duration) = data_duration_ms {
-        let mut merged = String::new();
-        let mut truncated = dropped != 0 || decoded.had_truncation;
-        for (i, line) in lines.iter().enumerate() {
-            if merged.len() + line.len() + usize::from(i > 0) > crate::model::DATA_BYTES {
-                truncated = true;
-                break;
-            }
-            if i > 0 {
-                merged.push('\n');
-            }
-            merged.push_str(line);
-        }
-        return ToolResponse::data(
-            serde_json::json!({"output":merged,"exitCode":exit_code,"timedOut":timeout_ms.is_some(),"truncated":truncated,"durationMs":duration}),
-        );
-    }
     let trailing = join_notes(
         decoded.transcoding_note.as_deref(),
         apply_patch_hint::misuse_note(command, exit_code, timeout_ms).as_deref(),

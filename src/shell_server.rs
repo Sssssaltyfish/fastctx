@@ -17,7 +17,7 @@ use std::sync::Arc;
 impl FastCtxServer {
     #[tool(
         name = "run",
-        description = "Noninteractive Bash (Git Bash on Windows). For PowerShell use pwsh -NoProfile -Command '...'. Merged stdout/stderr and exit code. Default 120s, use run_background beyond 240s.",
+        description = "Noninteractive Bash (Git Bash on Windows). Use pwsh -NoProfile -Command '...' for PowerShell. Text merges streams, data separates them. Default 120s, use run_background beyond 240s.",
         annotations(
             title = "Run bash command",
             read_only_hint = false,

@@ -120,6 +120,33 @@ fn background_status_tracks_only_known_jobs_and_consumes_terminal_entries_explic
 }
 
 #[test]
+fn code_mode_preserves_json_even_when_stderr_overflows_its_pipe() {
+    let _serial = shell_contract_guard();
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = shell_session(temp.path(), None);
+    // A sequential reader waiting for stdout EOF deadlocks on the first printf.
+    // A presentation formatter would truncate the second printf at 2,000 chars.
+    let response = session.call_with_timeout(
+        "run",
+        serde_json::json!({
+            "command": r#"printf '%01100000d' 0 >&2; printf '{"id":"%05000d"}\n' 1; exit 7"#,
+            "login_shell": false, "data": true, "timeout_ms": 10000
+        }),
+        Duration::from_secs(20),
+    );
+    let data = &response["result"]["structuredContent"];
+    assert_eq!(data["exitCode"], 7);
+    assert_eq!(data["timedOut"], false);
+    assert_eq!(data["stderrTruncated"], true);
+    assert_eq!(data["stdoutTruncated"], false);
+    let stdout = data["stdout"].as_str().unwrap();
+    assert!(stdout.ends_with('\n'));
+    let value: Value = serde_json::from_str(stdout).unwrap();
+    assert_eq!(value["id"].as_str().unwrap().len(), 5000);
+    assert!(session.close().success());
+}
+
+#[test]
 fn foreground_output_over_eight_mib_runs_to_natural_exit_and_reports_true_line_count() {
     let _serial = shell_contract_guard();
     let temp = tempfile::tempdir().unwrap();

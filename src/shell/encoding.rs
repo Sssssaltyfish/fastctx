@@ -99,6 +99,20 @@ fn wide_label_error(value: &str) -> String {
     )
 }
 
+/// Decode a raw pipe without line formatting, preserving whitespace and JSON.
+/// Unlike presentation output, signal any lossy conversion to the caller.
+pub(crate) fn decode_stream(bytes: &[u8], explicit: Option<OutputEncoding>) -> (String, bool) {
+    if let Some(label) = explicit {
+        let (text, lossy) = label.encoding.decode_with_bom_removal(bytes);
+        return (text.into_owned(), lossy);
+    }
+    if let Some(decoded) = decode_text(bytes) {
+        return (decoded.text, false);
+    }
+    let (text, lossy) = UTF_8.decode_with_bom_removal(bytes);
+    (text.into_owned(), lossy)
+}
+
 /// Decodes a complete foreground capture, using trusted automatic detection when no label is given.
 pub(crate) fn decode_run(
     lines: &[EncodedLine<'_>],

@@ -277,6 +277,7 @@ fn supervise(spec: LaunchSpec) -> Result<(), String> {
         spec.login_shell,
         &spec.environment,
         &spec.utf8_locale,
+        None,
     )
     .map_err(|error| format!("Cannot start the command: {error}."))?;
     let watchdog_deadline = Instant::now() + WATCHDOG_IDENTITY_TIMEOUT;

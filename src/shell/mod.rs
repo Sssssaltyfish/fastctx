@@ -36,7 +36,7 @@ fn default_wait_ms() -> Option<u64> {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunRequest {
-    /// Code Mode only: {output,exitCode,timedOut,truncated,durationMs}. Merged stdout/stderr.
+    /// Code Mode: {stdout,stderr,exitCode,timedOut,truncated,durationMs}. Each stream keeps up to 1 MiB.
     #[serde(default)]
     pub data: bool,
     /// The bash command line to run (passed to bash).
@@ -182,7 +182,9 @@ impl FastShell {
         if !(1..=MAX_BLOCKING_CALL_MS).contains(&timeout_ms) {
             return invalid_timeout(timeout_ms);
         }
-        if let Err(error) = output::validate_run_budget(timeout_ms) {
+        if !request.data
+            && let Err(error) = output::validate_run_budget(timeout_ms)
+        {
             return ToolResponse::error(error);
         }
         let encoding = match request

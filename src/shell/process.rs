@@ -46,7 +46,7 @@ impl ManagedProcess {
     pub(crate) fn take_output(&mut self) -> PipeReader {
         self.output
             .take()
-            .expect("the merged output pipe is taken exactly once")
+            .expect("the output pipe is taken exactly once")
     }
 
     pub(crate) fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
@@ -97,7 +97,7 @@ impl Drop for ManagedProcess {
     }
 }
 
-/// Spawns a login or clean non-login bash with one merged stdout/stderr pipe.
+/// Merge stderr into stdout unless the caller supplies its own pipe.
 pub(crate) fn spawn_bash(
     bash: &Path,
     command_text: &str,
@@ -105,8 +105,13 @@ pub(crate) fn spawn_bash(
     login_shell: bool,
     environment: &crate::session::SessionEnvironment,
     utf8_locale: &str,
+    stderr: Option<std::io::PipeWriter>,
 ) -> std::io::Result<ManagedProcess> {
     let (reader, writer) = std::io::pipe()?;
+    let stderr = match stderr {
+        Some(pipe) => pipe,
+        None => writer.try_clone()?,
+    };
     let mut command = crate::process_policy::noninteractive_command(bash);
     environment.configure_command(&mut command);
     let command_script = if command_text.len() > SCRIPT_SPAWN_THRESHOLD_BYTES {
@@ -130,8 +135,8 @@ pub(crate) fn spawn_bash(
     command
         .current_dir(cwd)
         .stdin(Stdio::null())
-        .stdout(writer.try_clone()?)
-        .stderr(writer)
+        .stdout(writer)
+        .stderr(stderr)
         .env("LANG", utf8_locale)
         .env("LC_ALL", utf8_locale)
         .env("TERM", "dumb")
