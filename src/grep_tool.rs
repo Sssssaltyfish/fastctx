@@ -65,7 +65,7 @@ pub enum OutputMode {
 /// Parameters for the grep tool.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct GrepRequest {
-    /// Code Mode: {matches,nextOffset,skipped}. Content rows have path,line,text. Summary returns {count,files,skipped}.
+    #[schemars(description = crate::model_guidance::data_description("{matches,nextOffset,skipped}. Content rows have path,line,text. Summary returns {count,files,skipped}."))]
     #[serde(default)]
     pub data: bool,
     /// The regular expression to search for (Rust regex syntax; escape literal braces like `interface\{\}`).

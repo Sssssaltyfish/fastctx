@@ -68,8 +68,11 @@ the engine has other users. Affected in-flight requests can fail.
 
 On hosts with deferred MCP tools, Codex exposes a short namespace description
 and provides the tools through `ALL_TOOLS`. Leave Codex's exposure settings
-at their defaults unless you need different behavior. The AGENTS.md block
-only sets preferences for tool choice and how much output to print.
+at their defaults unless you need different behavior. The managed AGENTS.md
+block maps familiar shell commands to FastCtx tools and explains when to use
+Code Mode. Shell preferences appear only when FastShell is enabled. The MCP
+namespace summarizes available capabilities. Each tool's `data` parameter
+describes how to consume its structured result.
 
 ## Code Mode examples
 

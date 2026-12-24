@@ -27,13 +27,17 @@ pub(crate) fn inspect_tool_description() -> String {
     )
 }
 
-pub(crate) fn server_instructions(enable_shell: bool) -> String {
-    let tools = if enable_shell {
-        "Local-file tools: inspect_local_file, grep, glob, replace, plus POSIX-bash shell tools."
-    } else {
-        "Local-file tools: inspect_local_file, grep, glob, and replace."
-    };
+/// Keep the response contract next to the flag in each deferred tool schema.
+pub(crate) fn data_description(shape: &str) -> String {
     format!(
-        "{tools} Omit data for readable results. For programmatic use set data=true, check isError, then use structuredContent."
+        "Omit for display. Set true for Code Mode processing. Check isError before using structuredContent {shape}"
     )
+}
+
+pub(crate) fn server_instructions(enable_shell: bool) -> String {
+    let mut summary = String::from("Local-file tools for inspection, search and replacement.");
+    if enable_shell {
+        summary.push_str(" Includes Bash and background jobs.");
+    }
+    summary
 }

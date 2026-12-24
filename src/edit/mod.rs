@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, Weak};
 /// Parameters for deterministic batch replacement across one file or a project tree.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct ReplaceRequest {
-    /// Code Mode: {dryRun,count,files,failures,skipped,unreachable,truncated}.
+    #[schemars(description = crate::model_guidance::data_description("{dryRun,count,files,failures,skipped,unreachable,truncated}."))]
     #[serde(default)]
     pub data: bool,
     /// The regular expression to replace (Rust regex; escape literal braces).

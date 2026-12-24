@@ -46,7 +46,7 @@ impl FastCtxServer {
 
     #[tool(
         name = "run_background",
-        description = "Start Bash without timeout. Returns job_id and log path. Poll job_output or stop via job_kill. No push notifications.",
+        description = "Start Bash without timeout. Pass the returned job ID as job_id to job_output or job_kill. No push notifications.",
         annotations(
             title = "Start background bash job",
             read_only_hint = false,

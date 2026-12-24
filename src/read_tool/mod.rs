@@ -56,7 +56,7 @@ enum ViewMode {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReadRequest {
-    /// Code Mode: return {path,text,encoding,totalLines,nextOffset} for text or {files} for a batch.
+    #[schemars(description = crate::model_guidance::data_description("{path,text,encoding,totalLines,nextOffset} for text or {files} for a batch."))]
     #[serde(default)]
     pub data: bool,
     /// File to inspect; mutually exclusive with files.

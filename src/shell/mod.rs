@@ -36,7 +36,7 @@ fn default_wait_ms() -> Option<u64> {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunRequest {
-    /// Code Mode: {stdout,stderr,exitCode,timedOut,truncated,durationMs}. Each stream keeps up to 1 MiB.
+    #[schemars(description = crate::model_guidance::data_description("{stdout,stderr,exitCode,timedOut,truncated,durationMs}. Each stream keeps up to 1 MiB."))]
     #[serde(default)]
     pub data: bool,
     /// The bash command line to run (passed to bash).
@@ -60,7 +60,7 @@ pub struct RunRequest {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunBackgroundRequest {
-    /// Code Mode: {jobId,log}.
+    #[schemars(description = crate::model_guidance::data_description("{jobId,log}."))]
     #[serde(default)]
     pub data: bool,
     /// The bash command line to run (passed to bash).
@@ -80,7 +80,7 @@ pub struct RunBackgroundRequest {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JobOutputRequest {
-    /// Code Mode: {status,exitCode,lines:[{seq,text}],omittedRanges,truncated,log}.
+    #[schemars(description = crate::model_guidance::data_description("{status,exitCode,lines:[{seq,text}],omittedRanges,truncated,log}."))]
     #[serde(default)]
     pub data: bool,
     /// The job id returned by run_background.
@@ -103,7 +103,7 @@ pub struct JobOutputRequest {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JobKillRequest {
-    /// Code Mode: {status,exitCode}.
+    #[schemars(description = crate::model_guidance::data_description("{status,exitCode}."))]
     #[serde(default)]
     pub data: bool,
     /// The job id returned by run_background.
@@ -114,7 +114,7 @@ pub struct JobKillRequest {
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JobListRequest {
-    /// Code Mode: {jobs,nextOffset}.
+    #[schemars(description = crate::model_guidance::data_description("{jobs,nextOffset}."))]
     #[serde(default)]
     pub data: bool,
     /// Lifecycle subset to list: "running" (default, still-alive process trees), "finished" (retained exited and interrupted records), or "all". Omit for currently running jobs.

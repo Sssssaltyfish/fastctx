@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 const BEGIN_MARKER: &str = "<!-- fastctx:begin -->";
 const END_MARKER: &str = "<!-- fastctx:end -->";
-pub(crate) const MANAGED_SECTION_CONTRACT_ID: &str = "guidance-codex-v2";
+pub(crate) const MANAGED_SECTION_CONTRACT_ID: &str = "guidance-codex-v3";
 const LEGACY_BEGIN_MARKER: &str = "<!-- fastread:begin -->";
 const LEGACY_END_MARKER: &str = "<!-- fastread:end -->";
 const LEGACY_FASTREAD_SECTION: &str = concat!(
@@ -155,11 +155,14 @@ pub(crate) enum KnownLegacyGuidance {
     DirectOnly,
     /// Initial Code Mode guidance in this fork.
     CodexV1,
+    /// Short routing preferences before the shell command mappings.
+    CodexV2,
 }
 
 impl KnownLegacyGuidance {
     /// Every superseded release this build still recognises, newest first.
-    pub(crate) const ALL: [Self; 4] = [
+    pub(crate) const ALL: [Self; 5] = [
+        Self::CodexV2,
         Self::CodexV1,
         Self::DirectOnly,
         Self::ReadToolName,
@@ -168,6 +171,13 @@ impl KnownLegacyGuidance {
 
     fn guidance(self) -> (&'static str, &'static str) {
         match self {
+            Self::CodexV2 => (
+                concat!(
+                    "Prefer FastCtx for local files. Use FastCtx's `replace` for mechanical edits and apply_patch for semantic edits.\n",
+                    "In Code Mode, chain deterministic steps and print only what you need to reason about.\n",
+                ),
+                "Prefer FastCtx Bash for noninteractive commands. Invoke pwsh when you need PowerShell.\n",
+            ),
             Self::CodexV1 => (
                 concat!(
                     "## FastCtx\nPrefer inspect_local_file, grep and glob for local files. Batch text ranges with files.\n",
@@ -200,7 +210,9 @@ impl KnownLegacyGuidance {
             output.push_str(FILE_GUIDANCE_SUFFIX);
         }
         if fastshell_enabled {
-            output.push('\n');
+            if self != Self::CodexV2 {
+                output.push('\n');
+            }
             output.push_str(shell_guidance);
         }
         output.push_str(END_MARKER);
@@ -250,12 +262,21 @@ pub fn section(fastshell_enabled: bool) -> String {
     let mut output = String::from(BEGIN_MARKER);
     output.push('\n');
     output.push_str(concat!(
-        "Prefer FastCtx for local files. Use FastCtx's `replace` for mechanical edits and apply_patch for semantic edits.\n",
-        "In Code Mode, chain deterministic steps and print only what you need to reason about.\n",
+        "## FastCtx\n",
+        "For local files, including file URLs, prefer FastCtx over shell commands.\n",
+        "- Read files with `inspect_local_file` in place of `cat` or `Get-Content`. Batch related reads.\n",
+        "- Search contents with `grep` in place of `rg` or `Select-String`.\n",
+        "- Find files by path with `glob` in place of `find` or `Get-ChildItem`.\n",
+        "- Use FastCtx's `replace` for mechanical edits in place of `sed -i`. Use `apply_patch` for semantic changes.\n",
     ));
     if fastshell_enabled {
-        output.push_str("Prefer FastCtx Bash for noninteractive commands. Invoke pwsh when you need PowerShell.\n");
+        output.push_str(concat!(
+            "\nPrefer FastCtx Bash over the built-in shell for other noninteractive commands. ",
+            "Use `run` for Git, builds and tests, and `run_background` for long jobs. ",
+            "Use `pwsh` for PowerShell-specific work.\n",
+        ));
     }
+    output.push_str("\nIn Code Mode, chain deterministic steps and print only what you need for the next decision.\n");
     output.push_str(END_MARKER);
     output
 }
