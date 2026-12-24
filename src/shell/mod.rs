@@ -36,23 +36,21 @@ fn default_wait_ms() -> Option<u64> {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunRequest {
-    #[schemars(description = crate::model_guidance::data_description("{stdout,stderr,exitCode,timedOut,truncated,durationMs}. Each stream keeps up to 1 MiB."))]
+    #[schemars(description = crate::model_guidance::data_description("{stdout,stderr,exitCode,timedOut,truncated,durationMs}. 1 MiB per stream."))]
     #[serde(default)]
     pub data: bool,
-    /// The bash command line to run (passed to bash).
+    /// Bash command.
     pub command: String,
-    /// Absolute path of the working directory. Omit for the session working directory.
+    /// Absolute path. Defaults to session cwd.
     pub cwd: Option<String>,
-    /// Kill the command (whole process tree) after this many milliseconds.
+    /// Kill process tree after 120000 ms by default. Use run_background beyond 240000 ms.
     #[schemars(range(min = 1, max = 240_000))]
     pub timeout_ms: Option<u64>,
-    /// Run with a login shell (bash -lc) so your profile is loaded (PATH for nvm/cargo/pyenv).
-    /// Set false for a clean non-login shell (--noprofile --norc) that skips profile side effects.
+    /// Load the Bash profile by default. False skips profiles and rc files.
     #[serde(default = "default_login_shell")]
     #[schemars(default = "default_login_shell")]
     pub login_shell: bool,
-    /// Known source encoding of the command's output, as a WHATWG label like "gbk" or
-    /// "shift_jis". The response is always UTF-8. Omit for automatic detection.
+    /// Override output detection with a WHATWG label, e.g. gbk. Returns UTF-8.
     pub encoding: Option<String>,
 }
 
@@ -63,16 +61,15 @@ pub struct RunBackgroundRequest {
     #[schemars(description = crate::model_guidance::data_description("{jobId,log}."))]
     #[serde(default)]
     pub data: bool,
-    /// The bash command line to run (passed to bash).
+    /// Bash command.
     pub command: String,
-    /// Absolute path of the working directory. Omit for the session working directory.
+    /// Absolute path. Defaults to session cwd.
     pub cwd: Option<String>,
-    /// Same as run: login shell (bash -lc) by default; false for a clean non-login shell.
+    /// Load the Bash profile by default. False skips profiles and rc files.
     #[serde(default = "default_login_shell")]
     #[schemars(default = "default_login_shell")]
     pub login_shell: bool,
-    /// Default source encoding for this job's output when shown by job_output (WHATWG label
-    /// like "gbk"). Each job_output call may override it.
+    /// Default WHATWG encoding for job_output, e.g. gbk.
     pub encoding: Option<String>,
 }
 
@@ -83,19 +80,15 @@ pub struct JobOutputRequest {
     #[schemars(description = crate::model_guidance::data_description("{status,exitCode,lines:[{seq,text}],omittedRanges,truncated,log}."))]
     #[serde(default)]
     pub data: bool,
-    /// The job id returned by run_background.
+    /// ID from run_background.
     pub job_id: String,
-    /// How long this query may take, in milliseconds. It returns earlier only when the job ends.
-    /// Use 0 for an immediate snapshot.
+    /// Wait up to this many ms for exit. Use 0 for a snapshot.
     #[schemars(default = "default_wait_ms", range(min = 0, max = 240_000))]
     pub wait_ms: Option<u64>,
-    /// Return output after this line number of the job's log. Omit to continue where your last
-    /// call left off; pass it to re-read a stretch you already saw, for example with a different
-    /// encoding.
+    /// Start after this log line. Omit to resume from the last call.
     #[schemars(range(min = 0))]
     pub after_seq: Option<u64>,
-    /// Decode this job's stored output with this source encoding for this call (WHATWG label
-    /// like "gbk"). Overrides the job's default. The response is always UTF-8.
+    /// Override the job's WHATWG encoding for this call. Returns UTF-8.
     pub encoding: Option<String>,
 }
 
@@ -106,7 +99,7 @@ pub struct JobKillRequest {
     #[schemars(description = crate::model_guidance::data_description("{status,exitCode}."))]
     #[serde(default)]
     pub data: bool,
-    /// The job id returned by run_background.
+    /// ID from run_background.
     pub job_id: String,
 }
 
@@ -117,14 +110,14 @@ pub struct JobListRequest {
     #[schemars(description = crate::model_guidance::data_description("{jobs,nextOffset}."))]
     #[serde(default)]
     pub data: bool,
-    /// Lifecycle subset to list: "running" (default, still-alive process trees), "finished" (retained exited and interrupted records), or "all". Omit for currently running jobs.
+    /// Defaults to running. Finished includes interrupted jobs. All lists running jobs first.
     #[serde(default)]
     #[schemars(default)]
     pub status: JobListStatus,
-    /// Maximum records in this page. Omit to use `fastshell.job_list_limit` (default 20).
+    /// Page size. Defaults to fastshell.job_list_limit (20).
     #[schemars(range(min = 1, max = 100))]
     pub limit: Option<i64>,
-    /// Skip this many entries of the sorted list (from a prior Partial note's offset).
+    /// Jobs to skip. Use the Partial offset.
     #[schemars(range(min = 0))]
     pub offset: Option<i64>,
 }

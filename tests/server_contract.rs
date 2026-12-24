@@ -338,12 +338,9 @@ fn shell_and_replace_tool_descriptions_and_schemas_match_the_frozen_contract() {
     let list = shell.iter().find(|tool| tool.name == "job_list").unwrap();
     assert_eq!(
         list.description.as_deref(),
-        Some(concat!(
-            "List background jobs across all FastCtx sessions for the current user. Use\n",
-            "status=\"all\" only when both lifecycles are needed. Results are newest first\n",
-            "within each lifecycle. Finished records remain available until the job\n",
-            "storage limit evicts the oldest."
-        ))
+        Some(
+            "List this user's jobs across FastCtx sessions, newest first per status. Storage limits evict the oldest finished jobs."
+        )
     );
     assert!(
         list.input_schema

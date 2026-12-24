@@ -127,7 +127,7 @@ impl FastCtxServer {
             .get_mut("inspect_local_file")
             .expect("the compiled file router must contain inspect_local_file")
             .attr
-            .description = Some(crate::model_guidance::inspect_tool_description().into());
+            .description = Some(crate::model_guidance::INSPECT_TOOL_DESCRIPTION.into());
         for entry in ToolManifest::entries() {
             if !entry.group.enabled(options.enable_shell) {
                 tool_router.remove_route(entry.name);

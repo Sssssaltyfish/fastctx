@@ -20,32 +20,33 @@ pub struct ReplaceRequest {
     #[schemars(description = crate::model_guidance::data_description("{dryRun,count,files,failures,skipped,unreachable,truncated}."))]
     #[serde(default)]
     pub data: bool,
-    /// The regular expression to replace (Rust regex; escape literal braces).
+    /// Regex. Escape literal braces.
     pub pattern: String,
-    /// Replacement text; $1/${name} reference groups, $$ is a literal $, empty deletes the match.
+    /// Groups $1 or ${name}. Use ${1}suffix to append text. $$ for literal $, empty to delete.
     pub replacement: String,
     /// File or directory to edit.
     #[schemars(description = crate::model_guidance::local_path_description(
         "File or directory to edit."
     ))]
     pub path: String,
-    /// Globs for directory targets, e.g. ["**/*.rs", "!tests/**"]. A leading `!` excludes and always wins; negative-only lists include every other file.
+    /// Filter candidate files.
+    #[schemars(description = crate::model_guidance::GLOB_GUIDANCE)]
     // Published as a plain string array; see the note on GlobRequest::pattern. (2026-08-17)
     #[schemars(with = "Option<Vec<String>>")]
     pub glob: Option<GlobPatterns>,
-    /// Treat pattern as a literal string, not a regex.
+    /// Match pattern literally.
     pub literal: Option<bool>,
     /// Case-insensitive matching.
     pub case_insensitive: Option<bool>,
-    /// `.` also matches newlines (spanning-line matches); `\n` also matches `\r\n`.
+    /// `.` matches newlines and `\n` also matches `\r\n`.
     pub dot_all: Option<bool>,
-    /// Refuse to write if the total match count exceeds this guard.
+    /// Abort before writing if total matches exceed this.
     pub max_replacements: Option<usize>,
-    /// Preview matches and counts without writing anything.
+    /// Preview matches and counts without writing.
     pub dry_run: Option<bool>,
-    /// Single-file target only: decode with this WHATWG label.
+    /// Single-file encoding override (WHATWG).
     pub encoding: Option<String>,
-    /// Directory target: fallback encoding for otherwise unresolved files.
+    /// Directory fallback for uncertain encodings.
     pub fallback_encoding: Option<String>,
 }
 

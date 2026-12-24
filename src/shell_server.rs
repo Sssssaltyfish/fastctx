@@ -17,7 +17,7 @@ use std::sync::Arc;
 impl FastCtxServer {
     #[tool(
         name = "run",
-        description = "Noninteractive Bash (Git Bash on Windows). Use pwsh -NoProfile -Command '...' for PowerShell. Text merges streams, data separates them. Default 120s, use run_background beyond 240s.",
+        description = "Noninteractive Bash (Git Bash on Windows). For PowerShell use pwsh -NoProfile -Command '...'. Display merges streams. In Code Mode prefer data=true, check exitCode and print only needed stdout/stderr.",
         annotations(
             title = "Run bash command",
             read_only_hint = false,
@@ -46,7 +46,7 @@ impl FastCtxServer {
 
     #[tool(
         name = "run_background",
-        description = "Start Bash without timeout. Pass the returned job ID as job_id to job_output or job_kill. No push notifications.",
+        description = "Start Bash without timeout. Use the job ID with job_output or job_kill. No push notifications.",
         annotations(
             title = "Start background bash job",
             read_only_hint = false,
@@ -74,7 +74,7 @@ impl FastCtxServer {
 
     #[tool(
         name = "job_output",
-        description = "Get job status and unread output. For skipped lines use the log. Running jobs remain Partial.",
+        description = "Get status and unread output. Running jobs stay Partial. See log for skipped lines.",
         annotations(
             title = "Check background job output",
             read_only_hint = true,
@@ -104,7 +104,7 @@ impl FastCtxServer {
 
     #[tool(
         name = "job_kill",
-        description = "Kill a background job's whole process tree. Killing a job that has\nalready exited is not an error.",
+        description = "Kill the job's process tree. Already exited jobs succeed.",
         annotations(
             title = "Kill background job",
             read_only_hint = false,
@@ -130,7 +130,7 @@ impl FastCtxServer {
 
     #[tool(
         name = "job_list",
-        description = "List background jobs across all FastCtx sessions for the current user. Use\nstatus=\"all\" only when both lifecycles are needed. Results are newest first\nwithin each lifecycle. Finished records remain available until the job\nstorage limit evicts the oldest.",
+        description = "List this user's jobs across FastCtx sessions, newest first per status. Storage limits evict the oldest finished jobs.",
         annotations(
             title = "List background jobs",
             read_only_hint = true,

@@ -56,15 +56,15 @@ enum ViewMode {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReadRequest {
-    #[schemars(description = crate::model_guidance::data_description("{path,text,encoding,totalLines,nextOffset} for text or {files} for a batch."))]
+    #[schemars(description = crate::model_guidance::data_description("{path,text,encoding,totalLines,nextOffset} or batch {files}. Text only."))]
     #[serde(default)]
     pub data: bool,
     /// File to inspect; mutually exclusive with files.
     #[schemars(description = crate::model_guidance::local_path_description(
-        "File to inspect; both / and \\\\ are accepted. Mutually exclusive with files."
+        "Single file instead of files."
     ))]
     pub file_path: Option<String>,
-    /// Ordered text ranges. Only limit may accompany files besides data.
+    /// 1–32 ordered text ranges across one or more files. Only limit and data may accompany files.
     #[schemars(length(min = 1, max = 32))]
     pub files: Option<Vec<BatchReadEntry>>,
     /// First line (1-based).
@@ -91,10 +91,10 @@ pub struct ReadRequest {
 pub struct BatchReadEntry {
     /// Text file to inspect.
     #[schemars(description = crate::model_guidance::local_path_description(
-        "Text file to inspect; both / and \\\\ are accepted."
+        "Text file."
     ))]
     pub path: String,
-    /// The 1-based line number to start reading from.
+    /// First line (1-based).
     #[schemars(range(min = 1))]
     pub offset: Option<usize>,
     /// Override line count.

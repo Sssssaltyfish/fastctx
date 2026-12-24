@@ -65,17 +65,17 @@ pub enum OutputMode {
 /// Parameters for the grep tool.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct GrepRequest {
-    #[schemars(description = crate::model_guidance::data_description("{matches,nextOffset,skipped}. Content rows have path,line,text. Summary returns {count,files,skipped}."))]
+    #[schemars(description = crate::model_guidance::data_description("{matches,nextOffset,skipped}. Content rows {path,line,text}. Summary {count,files,skipped}."))]
     #[serde(default)]
     pub data: bool,
-    /// The regular expression to search for (Rust regex syntax; escape literal braces like `interface\{\}`).
+    /// Regex. Escape literal braces, e.g. `interface\{\}`.
     pub pattern: String,
     /// File or directory to search; omit for the session working directory.
     #[schemars(description = crate::model_guidance::local_path_description(
-        "File or directory to search. Omit for the session working directory."
+        "File or directory. Defaults to cwd."
     ))]
     pub path: Option<String>,
-    /// Globs to filter files, e.g. ["**/*.rs", "!tests/**"]. A leading `!` excludes and always wins; negative-only lists include every other file.
+    #[schemars(description = crate::model_guidance::GLOB_GUIDANCE)]
     // Published as a plain string array; see the note on GlobRequest::pattern. (2026-08-17)
     #[schemars(with = "Option<Vec<String>>")]
     pub glob: Option<GlobPatterns>,
@@ -85,23 +85,23 @@ pub struct GrepRequest {
     pub file_type: Option<String>,
     /// Default paths. content for lines, count per file, summary for global totals.
     pub output_mode: Option<OutputMode>,
-    /// Case-insensitive search (rg -i).
+    /// Ignore case.
     pub case_insensitive: Option<bool>,
-    /// Show line numbers in content mode (rg -n). Ignored in other modes.
+    /// Number lines in content mode.
     pub line_numbers: Option<bool>,
-    /// Print only the matched parts, one per line (rg -o). Content mode only.
+    /// Content only. Show just matches, one per line.
     pub only_matching: Option<bool>,
-    /// Lines to show before each match (rg -B). Content mode only.
+    /// Content lines before each match.
     pub before_context: Option<usize>,
-    /// Lines to show after each match (rg -A). Content mode only.
+    /// Content lines after each match.
     pub after_context: Option<usize>,
-    /// Lines before and after each match (rg -C); overrides before/after_context. Content mode only.
+    /// Content lines on each side. Overrides before/after_context.
     pub context: Option<usize>,
     /// Patterns may span lines; `.` matches newlines. `\n` also matches `\r\n`.
     pub multiline: Option<bool>,
-    /// Max output entries. 0 removes the entry limit but not the token limit.
+    /// Max entries (default 250). Zero still respects the output budget.
     pub head_limit: Option<usize>,
-    /// Skip the first N entries before applying head_limit.
+    /// Entries to skip before head_limit.
     pub offset: Option<usize>,
     /// File encoding override (WHATWG).
     pub encoding: Option<String>,

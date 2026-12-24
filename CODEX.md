@@ -74,7 +74,31 @@ Code Mode. Shell preferences appear only when FastShell is enabled. The MCP
 namespace summarizes available capabilities. Each tool's `data` parameter
 describes how to consume its structured result.
 
+In Code Mode, inspect just the definition you need. Printing the entire
+inventory puts every returned description into the model context.
+
+```js
+text(ALL_TOOLS.find(t => t.name === "mcp__fastctx__grep")?.description)
+```
+
+Codex controls which tools appear in the initial request, in tool search,
+and in Code Mode. The [MCP configuration reference](https://developers.openai.com/codex/config-reference/)
+describes `omit_tools_from` for a whole server. Omitting `code_mode`
+removes script access. Omitting `deferred` can move definitions into the
+initial request.
+
 ## Code Mode examples
+
+Split batch reads into at most 32 text ranges per call. For commands,
+check the exit status and print only the output needed for the next step.
+
+```js
+const r = await tools.mcp__fastctx__run({ command: "git diff --check", data: true })
+if (r.isError) throw Error(r.content[0]?.text)
+const { exitCode, stdout, stderr, timedOut, truncated } = r.structuredContent
+text({ exitCode, timedOut, truncated })
+if (exitCode !== 0 || timedOut) text([stdout.slice(-500), stderr.slice(-500)])
+```
 
 For a quick look, use a direct call if available or forward the normal content
 in Code Mode. On hosts without `content()`, print the text blocks with `text()`.

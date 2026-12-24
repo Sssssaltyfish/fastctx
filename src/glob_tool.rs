@@ -83,10 +83,10 @@ pub enum GlobOutputMode {
 /// Parameters for the glob tool.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct GlobRequest {
-    #[schemars(description = crate::model_guidance::data_description("{files,nextOffset,skipped}. files contains paths or details objects."))]
+    #[schemars(description = crate::model_guidance::data_description("{files,nextOffset,skipped}. Files are paths or detail objects."))]
     #[serde(default)]
     pub data: bool,
-    /// Globs to match files, e.g. ["**/*.rs", "!tests/**"]. A leading `!` excludes and always wins; negative-only patterns list every other file.
+    #[schemars(description = crate::model_guidance::GLOB_GUIDANCE)]
     // Published as a plain string array rather than the string-or-array union the type
     // accepts. A union is the one construct no provider subset takes: Gemini rejects a
     // node that carries `anyOf` beside a `description`, and every parameter here has
@@ -100,13 +100,13 @@ pub struct GlobRequest {
     pub path: Option<String>,
     /// Default respects .ignore only. all disables it.
     pub filter_mode: Option<FilterMode>,
-    /// "path" = byte-order path sort. "modified" = most recently modified first.
+    /// Default path byte order. Modified sorts newest first.
     pub sort: Option<SortMode>,
     /// Paths by default. Details include bytes and modified (UTC).
     pub output_mode: Option<GlobOutputMode>,
-    /// Skip the first N results — for paging.
+    /// Files to skip.
     pub offset: Option<usize>,
-    /// Max results per page (1-1000).
+    /// Page size (default 100).
     #[schemars(range(min = 1, max = 1_000))]
     pub limit: Option<usize>,
 }
