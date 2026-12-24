@@ -83,7 +83,7 @@ pub enum GlobOutputMode {
 /// Parameters for the glob tool.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct GlobRequest {
-    #[schemars(description = crate::model_guidance::data_description("{files,nextOffset,skipped}. Files are paths or detail objects."))]
+    #[schemars(description = crate::model_guidance::data_description("{files,nextOffset,skipped}. Paths use / even on Windows. Details return {path,bytes,modified}."))]
     #[serde(default)]
     pub data: bool,
     #[schemars(description = crate::model_guidance::GLOB_GUIDANCE)]

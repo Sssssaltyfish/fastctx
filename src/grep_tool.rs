@@ -65,7 +65,7 @@ pub enum OutputMode {
 /// Parameters for the grep tool.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct GrepRequest {
-    #[schemars(description = crate::model_guidance::data_description("{matches,nextOffset,skipped}. Content rows {path,line,text}. Summary {count,files,skipped}."))]
+    #[schemars(description = crate::model_guidance::data_description("{matches,nextOffset,skipped}. Matches default to path strings with / separators. Set output_mode='content' for {path,line,text} rows. Summary {count,files,skipped}."))]
     #[serde(default)]
     pub data: bool,
     /// Regex. Escape literal braces, e.g. `interface\{\}`.
