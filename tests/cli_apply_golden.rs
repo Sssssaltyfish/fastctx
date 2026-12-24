@@ -34,6 +34,7 @@ fn micro_edit_golden_preserves_every_unowned_byte_and_writes_the_exact_private_s
         "args = [\"serve\"]\n",
         "startup_timeout_sec = 120\n",
         "tool_timeout_sec = 300\n",
+        "omit_tools_from = [\"deferred\"]\n",
         "disabled_tools = ['job_kill']\n",
         "tools = {run = {approval_mode = 'prompt'}}\n",
         "\n",

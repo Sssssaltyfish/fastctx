@@ -424,6 +424,7 @@ FastCtx uses or manages these paths and settings:
 - `~/.fastctx/jobs/`: persistent background-job records and current-format full output logs, created on demand by `run_background`;
 - `[mcp_servers.fastctx]` in `~/.codex/config.toml`, including `tool_timeout_sec = 300`;
 - removal of `mcp__fastctx` from `direct_only_tool_namespaces` to allow Code Mode;
+- preloading FastCtx with `omit_tools_from = ["deferred"]` unless explicitly configured;
 - the marker-delimited FastCtx block in `~/.codex/AGENTS.md`;
 - the selected `tool_output_token_limit` value after user confirmation.
 

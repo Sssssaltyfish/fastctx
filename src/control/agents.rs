@@ -159,11 +159,14 @@ pub(crate) enum KnownLegacyGuidance {
     CodexV2,
     /// Shell command mappings before the local script guidance.
     CodexV3,
+    /// Combined API and script guidance before structured result routing.
+    CodexV4,
 }
 
 impl KnownLegacyGuidance {
     /// Every superseded release this build still recognises, newest first.
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
+        Self::CodexV4,
         Self::CodexV3,
         Self::CodexV2,
         Self::CodexV1,
@@ -174,6 +177,21 @@ impl KnownLegacyGuidance {
 
     fn guidance(self) -> (&'static str, &'static str) {
         match self {
+            Self::CodexV4 => (
+                concat!(
+                    "## FastCtx\n",
+                    "Use Code Mode to combine tool APIs, e.g. rank search hits and batch-read selected ranges. ",
+                    "Run scripts where the data lives to use project libraries, transform files together or diagnose remote systems. ",
+                    "Both can return just the evidence needed for the next decision.\n",
+                    "- For local excerpts, mixed encodings or images, use `inspect_local_file` in place of `cat` or `Get-Content`.\n",
+                    "- For paged or structured search results, use `grep` (content) and `glob` (paths) in place of `rg` and `find`.\n",
+                    "- Use FastCtx's `replace` for ordered substitutions with previews and change checks, `apply_patch` for focused edits.\n",
+                ),
+                concat!(
+                    "- Use FastCtx Bash (`run`) for Bash pipelines and heredocs, including Node, Python or `pwsh` scripts. ",
+                    "Use `run_background` for jobs that need a persistent log.\n",
+                ),
+            ),
             Self::CodexV3 => (
                 concat!(
                     "## FastCtx\n",
@@ -228,7 +246,7 @@ impl KnownLegacyGuidance {
             output.push_str(FILE_GUIDANCE_SUFFIX);
         }
         if fastshell_enabled {
-            if self != Self::CodexV2 {
+            if !matches!(self, Self::CodexV2 | Self::CodexV4) {
                 output.push('\n');
             }
             output.push_str(shell_guidance);
@@ -284,7 +302,7 @@ pub fn section(fastshell_enabled: bool) -> String {
     output.push('\n');
     output.push_str(concat!(
         "## FastCtx\n",
-        "Use Code Mode to combine tool APIs, e.g. rank search hits and batch-read selected ranges. ",
+        "Omit `data` for reading. In Code Mode, use `data: true` when processing `structuredContent`, e.g. pass grep matches to `paths` for batch reads or edits. ",
         "Run scripts where the data lives to use project libraries, transform files together or diagnose remote systems. ",
         "Both can return just the evidence needed for the next decision.\n",
         "- For local excerpts, mixed encodings or images, use `inspect_local_file` in place of `cat` or `Get-Content`.\n",

@@ -454,6 +454,8 @@ fn build_fastctx_table(expected: &ExpectedConfig) -> Table {
     table.insert("args", Item::Value(Value::Array(args)));
     table.insert("startup_timeout_sec", value(STARTUP_TIMEOUT_SECONDS));
     table.insert("tool_timeout_sec", value(TOOL_TIMEOUT_SECONDS));
+    // Expose the schema from the first Code Mode cell. Apply preserves explicit overrides.
+    table.insert("omit_tools_from", value(Array::from_iter(["deferred"])));
     let mut env = Table::new();
     env.insert("FASTCTX_LAZY_SHARED", value("1"));
     env.insert("FASTCTX_TOKEN_BUDGET", value(global.to_string()));

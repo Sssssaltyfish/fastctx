@@ -26,6 +26,7 @@ enabled = true
 [mcp_servers.fastctx]
 command = "C:/Tools/fastctx-codex/fastctx.exe"
 args = ["serve", "--enable-shell"]
+omit_tools_from = ["deferred"]
 env = { FASTCTX_LAZY_SHARED = "1" }
 tool_timeout_sec = 300
 
@@ -66,26 +67,18 @@ a second host does not take ownership of an existing one. Otherwise Windows
 may terminate the engine when the MCP client that launched it exits, even if
 the engine has other users. Affected in-flight requests can fail.
 
-On hosts with deferred MCP tools, Codex exposes a short namespace description
-and provides the tools through `ALL_TOOLS`. Leave Codex's exposure settings
-at their defaults unless you need different behavior. The managed AGENTS.md
-block gives examples of when to use each tool, Code Mode and scripts.
-Bash guidance appears only when FastShell is enabled. The MCP
-namespace summarizes available capabilities. Each tool's `data` parameter
-describes how to consume its structured result.
+Apply defaults to `omit_tools_from = ["deferred"]` for the FastCtx server,
+so a supporting Codex host can present its definitions on the first turn.
+This includes the shell tools when enabled. Apply preserves explicit settings
+including `omit_tools_from = []` for Codex's default loading behavior.
+See the [Codex configuration reference](https://developers.openai.com/codex/config-reference/).
+Omitting `code_mode` removes script access.
 
-In Code Mode, inspect just the definition you need. Printing the entire
-inventory puts every returned description into the model context.
+When a tool is deferred, inspect just its definition in Code Mode.
 
 ```js
 text(ALL_TOOLS.find(t => t.name === "mcp__fastctx__grep")?.description)
 ```
-
-Codex controls which tools appear in the initial request, in tool search,
-and in Code Mode. The [MCP configuration reference](https://developers.openai.com/codex/config-reference/)
-describes `omit_tools_from` for a whole server. Omitting `code_mode`
-removes script access. Omitting `deferred` can move definitions into the
-initial request.
 
 ## Code Mode examples
 
@@ -137,6 +130,39 @@ for await (const page of pages("grep", { pattern: "TODO", type: "rust", output_m
 }
 text(top)
 ```
+
+### Reuse a search selection
+
+File tools accept absolute paths and paths relative to the session working
+directory. Default `grep.matches` and `glob.files` contain absolute path
+strings. Pass them as `paths` for a text batch (1–32 files) or as an exact
+selection under a replacement root. For detailed rows use `rows.map(r => r.path)`.
+Use `files` for individual line ranges.
+
+On hosts with `store` and `load`, save your own helper during the first
+operation and retrieve it with `const f = eval(load("f"))` in later cells.
+
+```js
+store("f", `async (name, args) => {
+  const r = await tools["mcp__fastctx__" + name]({ ...args, data: true })
+  if (r.isError || !r.structuredContent) throw Error(r.content[0]?.text ?? "Missing data")
+  return r.structuredContent
+}`)
+const f = eval(load("f"))
+const hits = await f("grep", { pattern: "oldClient", path: "src" })
+if (hits.nextOffset != null || hits.skipped) throw Error("Incomplete search")
+const paths = hits.matches
+if (paths.length) {
+  const preview = await f("replace", {
+    path: "src", paths, pattern: "oldClient", replacement: "client", dry_run: true
+  })
+  text(preview.count)
+}
+```
+
+The replacement walk still honors ignore rules and the outer glob. An
+empty selection or a path outside the candidate set fails before writing.
+Use only your own fixed helper source with `eval`. Pass file contents as data.
 
 ### Ordered substitutions
 

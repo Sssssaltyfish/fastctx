@@ -418,6 +418,7 @@ FastCtx 使用或管理以下内容：
 - `~/.fastctx/jobs/`：由 `run_background` 按需创建的持久后台任务记录与当前格式完整输出日志；
 - `~/.codex/config.toml` 中的 `[mcp_servers.fastctx]`，其中包括 `tool_timeout_sec = 300`；
 - 从 `direct_only_tool_namespaces` 移除 `mcp__fastctx`，允许在 Code Mode 里调用；
+- 默认使用 `omit_tools_from = ["deferred"]` 预加载 FastCtx，保留用户显式设置；
 - `~/.codex/AGENTS.md` 中带边界标记的 FastCtx 段；
 - 用户确认后的 `tool_output_token_limit` 档位值。
 
