@@ -1156,7 +1156,7 @@ fn preview_apply(
                         )));
                     }
                 }
-                for legacy in ["mcp__fastread", "mcp__fastshell", "mcp__fastedit"] {
+                for legacy in ["mcp__fastread", "mcp__fastshell", "mcp__fastedit","mcp__fastctx"] {
                     if codex_config::has_namespace(original, legacy)
                         && !codex_config::has_namespace(updated, legacy)
                     {
@@ -1176,7 +1176,7 @@ fn preview_apply(
                     )),
                     PreviewDetail::kept("[mcp_servers.fastctx] startup_timeout_sec = 120"),
                     PreviewDetail::kept("[mcp_servers.fastctx] tool_timeout_sec = 300"),
-                    PreviewDetail::kept("direct_only_tool_namespaces += \"mcp__fastctx\""),
+                    PreviewDetail::kept("[mcp_servers.fastctx.env] FASTCTX_STANDALONE = 1"),
                 ]);
                 match previous_token_limit {
                     Some(current) if current == new_limit => {}

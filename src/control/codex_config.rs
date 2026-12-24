@@ -86,35 +86,42 @@ pub fn apply(original: &[u8], expected: &ExpectedConfig) -> Result<ApplyEdit, St
     if let Some(existing) = mcp_servers.get("fastctx").and_then(Item::as_table) {
         *fastctx_table.decor_mut() = existing.decor().clone();
     }
+    // Changing routing must not reset the user's tool selection or approval policy.
+    if let Some(existing) = mcp_servers.get("fastctx").and_then(Item::as_table_like) {
+        for key in [
+            "enabled",
+            "enabled_tools",
+            "disabled_tools",
+            "default_tools_approval_mode",
+            "tools",
+        ] {
+            if let Some(setting) = existing.get(key) {
+                fastctx_table.insert(key, setting.clone());
+            }
+        }
+    }
     mcp_servers.insert("fastctx", Item::Table(fastctx_table));
 
-    let features = ensure_table(&mut document, "features")?;
-    let code_mode = ensure_child_table(features, "code_mode", "features.code_mode")?;
-    match code_mode.get_mut("direct_only_tool_namespaces") {
-        Some(item) => {
-            let array = item.as_array_mut().ok_or_else(|| {
-                "Codex config key features.code_mode.direct_only_tool_namespaces is not an array. Repair it manually and retry."
-                    .to_string()
-            })?;
-            if legacy.fastread {
-                reconcile_namespace(array, LEGACY_FASTREAD_NAMESPACE, false);
-            }
-            if legacy.fastshell {
-                reconcile_namespace(array, LEGACY_FASTSHELL_NAMESPACE, false);
-            }
-            if legacy.fastedit {
-                reconcile_namespace(array, LEGACY_FASTEDIT_NAMESPACE, false);
-            }
-            reconcile_namespace(array, FASTCTX_NAMESPACE, true);
+    if let Some(item) = document
+        .get_mut("features")
+        .and_then(Item::as_table_like_mut)
+        .and_then(|t| t.get_mut("code_mode"))
+        .and_then(Item::as_table_like_mut)
+        .and_then(|t| t.get_mut("direct_only_tool_namespaces"))
+    {
+        let array = item
+            .as_array_mut()
+            .ok_or("features.code_mode.direct_only_tool_namespaces must be an array")?;
+        if legacy.fastread {
+            remove_namespace(array, LEGACY_FASTREAD_NAMESPACE);
         }
-        None => {
-            let mut array = Array::new();
-            array.push(FASTCTX_NAMESPACE);
-            code_mode.insert(
-                "direct_only_tool_namespaces",
-                Item::Value(Value::Array(array)),
-            );
+        if legacy.fastshell {
+            remove_namespace(array, LEGACY_FASTSHELL_NAMESPACE);
         }
+        if legacy.fastedit {
+            remove_namespace(array, LEGACY_FASTEDIT_NAMESPACE);
+        }
+        remove_namespace(array, FASTCTX_NAMESPACE);
     }
     set_integer(&mut document, "tool_output_token_limit", requested_limit)?;
 
@@ -352,7 +359,7 @@ fn drift_with_limits(
                 .count()
         })
         .unwrap_or(0);
-    if count != 1 {
+    if count != 0 {
         drift.push(format!(
             "features.code_mode.direct_only_tool_namespaces[{FASTCTX_NAMESPACE}]"
         ));
@@ -397,43 +404,11 @@ fn set_integer(document: &mut DocumentMut, key: &str, integer: i64) -> Result<()
     Ok(())
 }
 
-fn push_preserving_array_trailing(array: &mut Array, entry: &str) {
-    let trailing = array
-        .len()
-        .checked_sub(1)
-        .and_then(|index| array.get_mut(index))
-        .and_then(|value| value.decor().suffix().cloned());
-    if let Some(last) = array
-        .len()
-        .checked_sub(1)
-        .and_then(|index| array.get_mut(index))
-    {
-        last.decor_mut().set_suffix("");
-    }
-    let mut value = Value::from(entry);
-    value
-        .decor_mut()
-        .set_prefix(if array.is_empty() { "" } else { " " });
-    if let Some(trailing) = trailing {
-        value.decor_mut().set_suffix(trailing);
-    }
-    array.push_formatted(value);
-}
-
-fn reconcile_namespace(array: &mut Array, namespace: &str, enabled: bool) {
-    let matching = array
-        .iter()
-        .enumerate()
-        .filter_map(|(index, value)| (value.as_str() == Some(namespace)).then_some(index))
-        .collect::<Vec<_>>();
-    let keep = enabled.then(|| matching.first().copied()).flatten();
-    for index in matching.into_iter().rev() {
-        if Some(index) != keep {
+fn remove_namespace(array: &mut Array, namespace: &str) {
+    for index in (0..array.len()).rev() {
+        if array.get(index).and_then(Value::as_str) == Some(namespace) {
             remove_array_index_preserving_trailing(array, index);
         }
-    }
-    if enabled && keep.is_none() {
-        push_preserving_array_trailing(array, namespace);
     }
 }
 
@@ -466,22 +441,6 @@ fn ensure_table<'a>(document: &'a mut DocumentMut, key: &str) -> Result<&'a mut 
         })
 }
 
-fn ensure_child_table<'a>(
-    parent: &'a mut Table,
-    key: &str,
-    display: &str,
-) -> Result<&'a mut Table, String> {
-    if parent.get(key).is_none() {
-        parent.insert(key, Item::Table(Table::new()));
-    }
-    parent
-        .get_mut(key)
-        .and_then(Item::as_table_mut)
-        .ok_or_else(|| {
-            format!("Codex config key {display} is not a table. Repair it manually and retry.")
-        })
-}
-
 fn build_fastctx_table(expected: &ExpectedConfig) -> Table {
     let global = expected.fastctx_budget;
     let mut table = Table::new();
@@ -494,6 +453,7 @@ fn build_fastctx_table(expected: &ExpectedConfig) -> Table {
     table.insert("startup_timeout_sec", value(STARTUP_TIMEOUT_SECONDS));
     table.insert("tool_timeout_sec", value(TOOL_TIMEOUT_SECONDS));
     let mut env = Table::new();
+    env.insert("FASTCTX_STANDALONE", value("1"));
     env.insert("FASTCTX_TOKEN_BUDGET", value(global.to_string()));
     insert_tool_budget(
         &mut env,
@@ -723,6 +683,7 @@ fn check_env(
     global: usize,
     drift: &mut Vec<String>,
 ) {
+    check_env_value(env, "FASTCTX_STANDALONE", Some(1), drift);
     check_env_value(env, "FASTCTX_TOKEN_BUDGET", Some(global), drift);
     check_env_value(
         env,

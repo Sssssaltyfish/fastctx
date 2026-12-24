@@ -1,5 +1,8 @@
 # FastCtx
 
+> **Codex 分支**基于 v0.2.6。[构建、接入及 Code Mode 用法](CODEX.md)。
+> 下文中的上游安装脚本和更新程序会下载上游二进制。
+
 [English](./README.md) | **简体中文**
 
 ### 面向 AI 智能体的快速、上下文高效的仓库工具。
@@ -410,7 +413,7 @@ FastCtx 使用或管理以下内容：
 - `~/.fastctx/config.toml`：控制终端配置与接入回执；
 - `~/.fastctx/jobs/`：由 `run_background` 按需创建的持久后台任务记录与当前格式完整输出日志；
 - `~/.codex/config.toml` 中的 `[mcp_servers.fastctx]`，其中包括 `tool_timeout_sec = 300`；
-- `direct_only_tool_namespaces` 中的 `mcp__fastctx` 元素；
+- 从 `direct_only_tool_namespaces` 移除 `mcp__fastctx`，允许在 Code Mode 里调用；
 - `~/.codex/AGENTS.md` 中带边界标记的 FastCtx 段；
 - 用户确认后的 `tool_output_token_limit` 档位值。
 

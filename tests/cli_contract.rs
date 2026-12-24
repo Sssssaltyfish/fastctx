@@ -240,8 +240,8 @@ fn apply_status_and_unapply_cover_both_shell_states() {
             expected_args.push("--enable-shell");
         }
         assert_eq!(args, expected_args, "{config}");
-        assert!(config.contains("mcp__fastctx"));
-        assert_eq!(config.matches("mcp__fastctx").count(), 1);
+        assert!(!config.contains("mcp__fastctx"));
+        assert!(config.contains("FASTCTX_STANDALONE"));
         assert!(!config.contains("approval_mode"), "{config}");
 
         let agents = std::fs::read_to_string(codex.join("AGENTS.md")).unwrap();
@@ -381,7 +381,7 @@ fn apply_migrates_owned_three_server_config_and_legacy_agents_blocks_atomically(
     ] {
         assert!(!config.contains(legacy), "{legacy} survived:\n{config}");
     }
-    assert_eq!(config.matches("mcp__fastctx").count(), 1, "{config}");
+    assert!(!config.contains("mcp__fastctx"), "{config}");
 
     let agents = std::fs::read_to_string(codex.join("AGENTS.md")).unwrap();
     assert!(agents.starts_with("# user rules\n\n"), "{agents}");

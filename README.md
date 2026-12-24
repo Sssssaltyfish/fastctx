@@ -1,5 +1,8 @@
 # FastCtx
 
+> **Codex fork** based on v0.2.6. [Build, configure and use the Code Mode tools](CODEX.md).
+> The upstream installers and updater described below fetch upstream binaries.
+
 **English** | [简体中文](./README.zh-CN.md)
 
 ### Fast, context-efficient repository tools for AI agents.
@@ -416,7 +419,7 @@ FastCtx uses or manages these paths and settings:
 - `~/.fastctx/config.toml`: control terminal settings and the connection receipt;
 - `~/.fastctx/jobs/`: persistent background-job records and current-format full output logs, created on demand by `run_background`;
 - `[mcp_servers.fastctx]` in `~/.codex/config.toml`, including `tool_timeout_sec = 300`;
-- the `mcp__fastctx` entry in `direct_only_tool_namespaces`;
+- removal of `mcp__fastctx` from `direct_only_tool_namespaces` to allow Code Mode;
 - the marker-delimited FastCtx block in `~/.codex/AGENTS.md`;
 - the selected `tool_output_token_limit` value after user confirmation.
 

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 const BEGIN_MARKER: &str = "<!-- fastctx:begin -->";
 const END_MARKER: &str = "<!-- fastctx:end -->";
-pub(crate) const MANAGED_SECTION_CONTRACT_ID: &str = "guidance-v4";
+pub(crate) const MANAGED_SECTION_CONTRACT_ID: &str = "guidance-codex-v1";
 const LEGACY_BEGIN_MARKER: &str = "<!-- fastread:begin -->";
 const LEGACY_END_MARKER: &str = "<!-- fastread:end -->";
 const LEGACY_FASTREAD_SECTION: &str = concat!(
@@ -151,14 +151,17 @@ pub(crate) enum KnownLegacyGuidance {
     ResourceRouting,
     /// 0.2.4, superseded when the file-inspection tool was renamed away from `read`.
     ReadToolName,
+    /// Stock FastCtx 0.2.6.
+    DirectOnly,
 }
 
 impl KnownLegacyGuidance {
     /// Every superseded release this build still recognises, newest first.
-    pub(crate) const ALL: [Self; 2] = [Self::ReadToolName, Self::ResourceRouting];
+    pub(crate) const ALL: [Self; 3] = [Self::DirectOnly, Self::ReadToolName, Self::ResourceRouting];
 
     fn guidance(self) -> (&'static str, &'static str) {
         match self {
+            Self::DirectOnly => (FILE_GUIDANCE_PREFIX, SHELL_GUIDANCE),
             Self::ResourceRouting => (
                 V022_RESOURCE_ROUTING_FILE_GUIDANCE,
                 V022_RESOURCE_ROUTING_SHELL_GUIDANCE,
@@ -176,6 +179,10 @@ impl KnownLegacyGuidance {
         let mut output = String::from(BEGIN_MARKER);
         output.push('\n');
         output.push_str(file_guidance);
+        if matches!(self, Self::DirectOnly) {
+            output.push_str("Use FastCtx file tools directly for local-file operations, including when a\nlocal reference is URI-shaped; pass the equivalent plain absolute filesystem path.\n");
+            output.push_str(FILE_GUIDANCE_SUFFIX);
+        }
         if fastshell_enabled {
             output.push('\n');
             output.push_str(shell_guidance);
@@ -226,13 +233,11 @@ pub(crate) enum ManagedSectionState {
 pub fn section(fastshell_enabled: bool) -> String {
     let mut output = String::from(BEGIN_MARKER);
     output.push('\n');
-    output.push_str(FILE_GUIDANCE_PREFIX);
+    output.push_str("## FastCtx\nPrefer inspect_local_file, grep and glob for local files. Batch text ranges with files.\n");
     output.push_str(crate::model_guidance::LOCAL_FILE_ROUTE_GUIDANCE);
-    output.push('\n');
-    output.push_str(FILE_GUIDANCE_SUFFIX);
+    output.push_str("\nUse direct calls for judgment. Chain deterministic steps in Code Mode. Follow nextOffset until null when needed.\n\n### Batch replacement\nUse FastCtx's `replace` for mechanical edits and apply_patch for semantic edits.\n");
     if fastshell_enabled {
-        output.push('\n');
-        output.push_str(SHELL_GUIDANCE);
+        output.push_str("\n### Shell commands\nPrefer run for noninteractive Bash (Git Bash on Windows). Invoke pwsh -NoProfile -Command '...' for PowerShell tasks. Use run_background for long jobs.\n");
     }
     output.push_str(END_MARKER);
     output

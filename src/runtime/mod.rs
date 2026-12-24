@@ -58,12 +58,17 @@ pub(crate) fn capture_proxy_environment() -> Result<SessionEnvironment, String> 
     SessionEnvironment::capture()
 }
 
-/// Connects to the matching control center or starts exactly one.
+/// Hosts that own their entire child process tree can opt out of sharing.
+/// A short-lived discovery client must never take another client's engine
+/// down with it. Apply the same selection on initial connect and recovery.
 pub(crate) async fn connect_or_start(
     options: ServerOptions,
     environment: &SessionEnvironment,
     host: Option<ProcessIdentity>,
 ) -> Result<BoxedStream, String> {
+    if environment.var("FASTCTX_STANDALONE").as_deref() == Ok("1") {
+        return start_in_process(options, environment, host).await;
+    }
     let executable = std::env::current_exe()
         .map_err(|error| format!("Cannot locate the running fastctx binary: {error}"))?;
     let endpoint = endpoint_for(environment)?;
