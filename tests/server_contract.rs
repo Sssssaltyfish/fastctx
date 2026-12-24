@@ -402,9 +402,15 @@ fn shell_and_replace_tool_descriptions_and_schemas_match_the_frozen_contract() {
     assert!(descriptions.contains("No push notifications"));
     assert_eq!(
         replace.input_schema["required"],
-        serde_json::json!(["pattern", "replacement", "path"])
+        serde_json::json!(["path"])
+    );
+    assert_eq!(
+        replace.input_schema["properties"]["edits"]["items"]["required"],
+        serde_json::json!(["pattern", "replacement"])
     );
     for property in [
+        "pattern",
+        "replacement",
         "glob",
         "literal",
         "case_insensitive",

@@ -29,12 +29,6 @@ pub(crate) const TRAVERSAL_BATCH_ITEMS: usize = 256;
 /// the tally stays exact.
 const SKIPPED_DETAIL_CAP: usize = 256;
 
-/// Legacy replace candidate retained while search uses `PathRecord` directly.
-#[derive(Debug)]
-pub(crate) struct ProjectCandidate {
-    pub(crate) display: String,
-}
-
 /// The schedule-independent ordering key for one traversal failure.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct TraversalErrorKey {
@@ -239,27 +233,16 @@ pub(crate) fn collect_search_candidates(
     Ok(TraversalCollection { items, skipped })
 }
 
-/// Collects files for replace while preserving its pre-codec display contract.
+/// Preserve the same relative match keys for both outer and per-edit globs.
 pub(crate) fn collect_project_candidates(
     root: &Path,
     glob: Option<&PathGlobFilter>,
     file_type: Option<&str>,
-) -> Result<TraversalCollection<ProjectCandidate>, String> {
+) -> Result<TraversalCollection<PathRecord>, String> {
     let metadata =
         fs::metadata(root).map_err(|error| crate::paths::io_error_message(root, &error))?;
     let resolved = ResolvedRoot::from_metadata(root.to_path_buf(), metadata)?;
-    collect_search_candidates(&resolved, glob, file_type, None, None).map(|collected| {
-        TraversalCollection {
-            items: collected
-                .items
-                .into_iter()
-                .map(|candidate| ProjectCandidate {
-                    display: crate::paths::display_path(&candidate.native),
-                })
-                .collect(),
-            skipped: collected.skipped,
-        }
-    })
+    collect_search_candidates(&resolved, glob, file_type, None, None)
 }
 
 fn build_type_filter(file_type: Option<&str>) -> Result<Option<ignore::types::Types>, String> {

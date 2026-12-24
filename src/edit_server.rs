@@ -15,7 +15,7 @@ use std::sync::Arc;
 impl FastCtxServer {
     #[tool(
         name = "replace",
-        description = "Replace in files using Rust regex. Anchors span the file unless (?m). Respects .gitignore. Atomic per file with concurrent change check, preserving encoding and line endings.",
+        description = "Rust regex replace in files: pattern + replacement or ordered edits. Anchors span the file unless (?m). Respects .gitignore. Atomic per file with concurrent change check, preserving encoding and line endings.",
         annotations(
             title = "Batch replace file contents",
             read_only_hint = false,

@@ -2,7 +2,7 @@
 
 use super::document::TextDocument;
 use super::locks::{FilePathLock, PathIdentity};
-use super::{ReplaceRequest, ReplaceService, edit_token_budget, plural};
+use super::{ReplaceEdit, ReplaceRequest, ReplaceService, edit_token_budget, plural};
 use crate::budget::{
     GLOBAL_TOKEN_BUDGET_ENV, assemble_text, estimate_tokens, tool_token_budget_for_required,
 };
@@ -31,6 +31,7 @@ struct AnalyzedFile {
     identity: PathIdentity,
     revision: String,
     matches: usize,
+    steps: Vec<usize>,
     previews: Vec<String>,
     previews_truncated: bool,
     used_fallback: bool,
@@ -86,19 +87,10 @@ pub(super) fn replace(
     {
         return ToolResponse::error(rejection.message(&crate::paths::display_path(&root)));
     }
-    let compiled = match build_regex(&request) {
-        Ok(compiled) => compiled,
+    let edits = match compile_edits(&request) {
+        Ok(edits) => edits,
         Err(error) => return ToolResponse::error(error),
     };
-    if compiled.can_match_empty && request.max_replacements.is_none() {
-        return ToolResponse::error(
-            "This pattern can match empty (zero-width) and would insert at every position. Set max_replacements to cap the blast radius, then retry.",
-        );
-    }
-    if let Err(error) = validate_replacement_references(&compiled.regex, &request.replacement) {
-        return ToolResponse::error(error);
-    }
-    let regex = compiled.regex;
     let glob = match build_glob(request.glob.as_ref()) {
         Ok(glob) => glob,
         Err(error) => return ToolResponse::error(error),
@@ -121,19 +113,14 @@ pub(super) fn replace(
         issues: &unreachable_issues,
         total: collected.skipped.total(),
     };
-    let candidates = collected.items;
-    if candidates.len() > MAX_CANDIDATES {
-        return ToolResponse::error(
-            "Too many candidate files: over 10000 matched. Narrow the path or glob.",
-        );
-    }
-
     let mut analyzed = Vec::new();
     let mut skipped = Vec::new();
     let mut planning_failures = Vec::new();
     let mut seen_identities = BTreeMap::new();
     let mut total_matches = 0_usize;
-    let mut preview_slots = if request.data {
+    let dry_run = request.dry_run.unwrap_or(false);
+    let mut edit_counts = request.edits.as_ref().map(|_| vec![0usize; edits.len()]);
+    let mut preview_slots = if request.data || !dry_run {
         0
     } else {
         budget
@@ -141,9 +128,38 @@ pub(super) fn replace(
             .saturating_add(32)
             .clamp(1, MAX_STORED_PREVIEWS)
     };
-    for candidate in candidates {
+    let mut candidates = Vec::new();
+    for candidate in collected.items {
+        let steps: Vec<_> = edits
+            .iter()
+            .enumerate()
+            .filter_map(|(index, edit)| {
+                edit.glob
+                    .as_ref()
+                    .is_none_or(|g| g.is_match(candidate.relative_match.as_ref()))
+                    .then_some(index)
+            })
+            .collect();
+        if steps.is_empty() {
+            continue;
+        }
+        if candidates.len() == MAX_CANDIDATES {
+            return ToolResponse::error(
+                "Too many candidate files: over 10000 matched. Narrow the path or glob.",
+            );
+        }
+        let display = crate::paths::display_path(&candidate.native);
+        if crate::paths::parse_input_path(&display) != candidate.native {
+            return ToolResponse::error(format!(
+                "Cannot safely address {} for replacement. Nothing was written.",
+                candidate.display
+            ));
+        }
+        candidates.push((display, steps));
+    }
+    for (display, steps) in candidates {
         let opened = open_candidate(
-            &candidate.display,
+            &display,
             request.encoding.as_deref(),
             request.fallback_encoding.as_deref(),
             max_file_size_mib,
@@ -155,7 +171,7 @@ pub(super) fn replace(
                     return ToolResponse::error(error);
                 }
                 skipped.push(Issue {
-                    path: candidate.display,
+                    path: display,
                     message: "binary file".to_string(),
                 });
                 continue;
@@ -165,7 +181,7 @@ pub(super) fn replace(
                     return ToolResponse::error(error);
                 }
                 skipped.push(Issue {
-                    path: candidate.display,
+                    path: display,
                     message: short_issue(&error),
                 });
                 continue;
@@ -175,7 +191,7 @@ pub(super) fn replace(
                     return ToolResponse::error(error);
                 }
                 planning_failures.push(Issue {
-                    path: candidate.display,
+                    path: display,
                     message: error,
                 });
                 continue;
@@ -188,7 +204,7 @@ pub(super) fn replace(
                     return ToolResponse::error(error);
                 }
                 planning_failures.push(Issue {
-                    path: candidate.display,
+                    path: display,
                     message: error,
                 });
                 continue;
@@ -201,28 +217,26 @@ pub(super) fn replace(
                     return ToolResponse::error(error);
                 }
                 planning_failures.push(Issue {
-                    path: candidate.display,
+                    path: display,
                     message: error,
                 });
                 continue;
             }
         };
-        if seen_identities
-            .insert(identity.clone(), document.display_path())
-            .is_some()
-        {
+        if let Some(previous) = seen_identities.insert(identity.clone(), steps.clone()) {
+            if previous != steps {
+                return ToolResponse::error(format!(
+                    "Different edit scopes resolve to the same file at {display}. Narrow the globs. Nothing was written."
+                ));
+            }
             continue;
         }
-        let analysis = analyze_file(&document, &regex, &request.replacement, preview_slots);
-        preview_slots = preview_slots.saturating_sub(analysis.previews.len());
-        total_matches = total_matches.saturating_add(analysis.matches);
-        if analysis.matches == 0 {
-            continue;
-        }
-        if let Err(message) =
-            validate_replacement(&document, &regex, &request.replacement, max_file_size_mib)
+        let mut analysis = Changes::new(edits.len(), preview_slots);
+        if let Err(message) = analysis.process(&document, &edits, &steps, max_file_size_mib, false)
         {
-            if single_file {
+            // Later rules depend on the failed step. A partial count cannot
+            // establish that the whole request is within the caller's limit.
+            if single_file || request.max_replacements.is_some() {
                 return ToolResponse::error(message);
             }
             planning_failures.push(Issue {
@@ -231,13 +245,23 @@ pub(super) fn replace(
             });
             continue;
         }
+        let matches = analysis.total();
+        if matches == 0 {
+            continue;
+        }
+        preview_slots = preview_slots.saturating_sub(analysis.previews.len());
+        total_matches = total_matches.saturating_add(matches);
+        if dry_run {
+            analysis.accumulate(&mut edit_counts);
+        }
         analyzed.push(AnalyzedFile {
-            path: document.display_path(),
+            path: display,
             name_identity,
             identity,
             revision: document.revision(),
-            matches: analysis.matches,
-            previews_truncated: analysis.matches > analysis.previews.len(),
+            matches,
+            steps,
+            previews_truncated: matches > analysis.previews.len(),
             previews: analysis.previews,
             used_fallback,
         });
@@ -251,7 +275,6 @@ pub(super) fn replace(
         ));
     }
 
-    let dry_run = request.dry_run.unwrap_or(false);
     let fallback_label = request
         .fallback_encoding
         .as_deref()
@@ -261,6 +284,7 @@ pub(super) fn replace(
             return data_report(
                 true,
                 total_matches,
+                edit_counts,
                 analyzed.iter().map(|f| (f.path.as_str(), f.matches)),
                 &planning_failures,
                 skipped.len(),
@@ -363,18 +387,18 @@ pub(super) fn replace(
             });
             continue;
         }
-        let built =
-            match build_replacement(&document, &regex, &request.replacement, max_file_size_mib) {
-                Ok(built) => built,
-                Err(error) => {
-                    failures.push(Issue {
-                        path: file.path.clone(),
-                        message: error,
-                    });
-                    continue;
-                }
-            };
-        if built.matches != file.matches {
+        let mut changes = Changes::new(edits.len(), 0);
+        let bytes = match changes.process(&document, &edits, &file.steps, max_file_size_mib, true) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                failures.push(Issue {
+                    path: file.path.clone(),
+                    message: error,
+                });
+                continue;
+            }
+        };
+        if changes.total() != file.matches {
             failures.push(Issue {
                 path: file.path.clone(),
                 message: format!(
@@ -384,21 +408,19 @@ pub(super) fn replace(
             });
             continue;
         }
-        if built.bytes == document.original_bytes() {
-            successes.push((original_index, file.path.clone(), built.matches));
-            written_replacements = written_replacements.saturating_add(built.matches);
-            continue;
-        }
-        match document.commit(&built.bytes) {
-            Ok(()) => {
-                successes.push((original_index, file.path.clone(), built.matches));
-                written_replacements = written_replacements.saturating_add(built.matches);
-            }
-            Err(error) => failures.push(Issue {
+        if let Some(bytes) = bytes
+            && bytes != document.original_bytes()
+            && let Err(error) = document.commit(&bytes)
+        {
+            failures.push(Issue {
                 path: file.path.clone(),
                 message: error,
-            }),
+            });
+            continue;
         }
+        changes.accumulate(&mut edit_counts);
+        successes.push((original_index, file.path.clone(), file.matches));
+        written_replacements = written_replacements.saturating_add(file.matches);
     }
 
     successes.sort_by_key(|(index, _, _)| *index);
@@ -417,6 +439,7 @@ pub(super) fn replace(
         return data_report(
             false,
             written_replacements,
+            edit_counts,
             successes
                 .iter()
                 .map(|(path, count)| (path.as_str(), *count)),
@@ -439,6 +462,7 @@ pub(super) fn replace(
 fn data_report<'a>(
     dry_run: bool,
     count: usize,
+    edit_counts: Option<Vec<usize>>,
     rows: impl ExactSizeIterator<Item = (&'a str, usize)>,
     failures: &[Issue],
     skipped: usize,
@@ -464,50 +488,81 @@ fn data_report<'a>(
         .map(|(path, count)| json!({"path":path,"count":count}))
         .take_while(fits)
         .collect();
-    ToolResponse::data(
-        json!({"dryRun":dry_run,"count":count,"fileCount":file_count,"files":files,"failed":failures.len(),"failures":issues,"skipped":skipped,"unreachable":unreachable,"truncated":file_count!=files.len() || failures.len()!=issues.len()}),
-    )
+    let mut result = json!({"dryRun":dry_run,"count":count,"fileCount":file_count,"files":files,"failed":failures.len(),"failures":issues,"skipped":skipped,"unreachable":unreachable,"truncated":file_count!=files.len() || failures.len()!=issues.len()});
+    if let Some(counts) = edit_counts {
+        result["editCounts"] = json!(counts);
+    }
+    ToolResponse::data(result)
 }
 
-struct FileAnalysis {
-    matches: usize,
+struct Changes {
+    counts: Vec<usize>,
     previews: Vec<String>,
+    preview_limit: usize,
 }
 
-fn analyze_file(
-    document: &TextDocument,
-    regex: &Regex,
-    replacement: &str,
-    preview_limit: usize,
-) -> FileAnalysis {
-    let mut matches = 0_usize;
-    let mut previews = Vec::new();
-    for captures in regex.captures_iter(document.logical_text()) {
-        let matched = captures.get(0).expect("every capture set has group zero");
-        let expanded = expand(&captures, replacement);
-        if matched.start() == matched.end() && expanded.is_empty() {
-            continue;
-        }
-        matches = matches.saturating_add(1);
-        if previews.len() < preview_limit {
-            let line = document.logical_text()[..matched.start()]
-                .bytes()
-                .filter(|byte| *byte == b'\n')
-                .count()
-                + 1;
-            previews.push(format!(
-                "{line}: {} -> {}",
-                preview_text(matched.as_str()),
-                preview_text(&expanded)
-            ));
+impl Changes {
+    fn new(edit_count: usize, preview_limit: usize) -> Self {
+        Self {
+            counts: vec![0; edit_count],
+            previews: Vec::new(),
+            preview_limit,
         }
     }
-    FileAnalysis { matches, previews }
-}
 
-struct BuiltReplacement {
-    bytes: Vec<u8>,
-    matches: usize,
+    fn total(&self) -> usize {
+        self.counts.iter().copied().sum()
+    }
+
+    fn accumulate(&self, totals: &mut Option<Vec<usize>>) {
+        if let Some(totals) = totals {
+            for (total, count) in totals.iter_mut().zip(&self.counts) {
+                *total += count;
+            }
+        }
+    }
+
+    // Both passes use the same pipeline. Only intermediate matches need a
+    // buffer during planning. Keep the original bytes untouched for commit.
+    fn process(
+        &mut self,
+        original: &TextDocument,
+        edits: &[CompiledEdit<'_>],
+        steps: &[usize],
+        limit: u64,
+        writing: bool,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let mut intermediate = None;
+        for (position, &index) in steps.iter().enumerate() {
+            let document = intermediate.as_ref().unwrap_or(original);
+            let last = position + 1 == steps.len();
+            let output = process_replacement(
+                document,
+                &edits[index],
+                limit,
+                writing || !last,
+                index,
+                self,
+            )
+            .map_err(|err| {
+                if edits.len() > 1 {
+                    format!("Edit {}: {err}", index + 1)
+                } else {
+                    err
+                }
+            })?;
+            if last {
+                return Ok(output
+                    .bytes
+                    .or_else(|| intermediate.map(TextDocument::into_bytes)));
+            }
+            if self.counts[index] > 0 {
+                intermediate =
+                    Some(original.intermediate(output.bytes.expect("intermediate result"))?);
+            }
+        }
+        unreachable!("every candidate has at least one applicable edit")
+    }
 }
 
 struct ReplacementOutput {
@@ -545,69 +600,68 @@ impl ReplacementOutput {
     }
 }
 
-fn validate_replacement(
-    document: &TextDocument,
-    regex: &Regex,
-    replacement: &str,
-    max_result_size_mib: u64,
-) -> Result<(), String> {
-    process_replacement(document, regex, replacement, max_result_size_mib, false).map(drop)
-}
-
-fn build_replacement(
-    document: &TextDocument,
-    regex: &Regex,
-    replacement: &str,
-    max_result_size_mib: u64,
-) -> Result<BuiltReplacement, String> {
-    let (output, matches) =
-        process_replacement(document, regex, replacement, max_result_size_mib, true)?;
-    Ok(BuiltReplacement {
-        bytes: output
-            .bytes
-            .expect("materialized replacement always has an output buffer"),
-        matches,
-    })
-}
-
 fn process_replacement(
     document: &TextDocument,
-    regex: &Regex,
-    replacement: &str,
+    edit: &CompiledEdit<'_>,
     max_result_size_mib: u64,
     materialize: bool,
-) -> Result<(ReplacementOutput, usize), String> {
+    index: usize,
+    changes: &mut Changes,
+) -> Result<ReplacementOutput, String> {
+    let mut captures = edit.regex.captures_iter(document.logical_text()).peekable();
+    if captures.peek().is_none() {
+        return Ok(ReplacementOutput::new(0, false));
+    }
     let mut output = ReplacementOutput::new(document.original_bytes().len(), materialize);
     let mut previous_raw = 0_usize;
     let mut previous_logical = 0_usize;
-    let mut matches = 0_usize;
+    let mut preview_line = 1;
+    let mut preview_offset = 0;
+    let path = document.display_path();
     let mut result_ends_newline = false;
     let mut raw_cursor = document.raw_offset_cursor()?;
-    for captures in regex.captures_iter(document.logical_text()) {
+    for captures in captures {
         let matched = captures.get(0).expect("every capture set has group zero");
-        let expanded = expand(&captures, replacement);
+        let expanded = expand(&captures, edit.replacement);
         if matched.start() == matched.end() && expanded.is_empty() {
             continue;
+        }
+        changes.counts[index] += 1;
+        if changes.previews.len() < changes.preview_limit {
+            preview_line += document.logical_text()[preview_offset..matched.start()]
+                .bytes()
+                .filter(|byte| *byte == b'\n')
+                .count();
+            preview_offset = matched.start();
+            let prefix = if changes.counts.len() > 1 {
+                format!("[{}] ", index + 1)
+            } else {
+                String::new()
+            };
+            changes.previews.push(format!(
+                "{prefix}{preview_line}: {} -> {}",
+                preview_text(matched.as_str()),
+                preview_text(&expanded)
+            ));
         }
         let raw_start = raw_cursor.advance_to(matched.start())?;
         let raw_end = raw_cursor.advance_to(matched.end())?;
         output.extend(
             &document.original_bytes()[previous_raw..raw_start],
-            &document.display_path(),
+            &path,
             max_result_size_mib,
         )?;
         let unchanged = &document.logical_text()[previous_logical..matched.start()];
         observe_tail(unchanged, &mut result_ends_newline);
         let encoded = document.encode_for_target(&expanded)?;
-        output.extend(&encoded, &document.display_path(), max_result_size_mib)?;
+        output.extend(&encoded, &path, max_result_size_mib)?;
         observe_tail(&expanded, &mut result_ends_newline);
         previous_raw = raw_end;
         previous_logical = matched.end();
-        matches = matches.saturating_add(1);
     }
     output.extend(
         &document.original_bytes()[previous_raw..],
-        &document.display_path(),
+        &path,
         max_result_size_mib,
     )?;
     observe_tail(
@@ -617,13 +671,13 @@ fn process_replacement(
 
     let newline = document.encode_for_target("\n")?;
     if document.trailing_newline() && !result_ends_newline {
-        output.extend(&newline, &document.display_path(), max_result_size_mib)?;
+        output.extend(&newline, &path, max_result_size_mib)?;
     } else if !document.trailing_newline() && result_ends_newline {
         // With no original trailing newline, only encoded replacement text can introduce this
         // final boundary, so the validation-only pass can prove the same suffix without bytes.
         output.remove_suffix(&newline);
     }
-    Ok((output, matches))
+    Ok(output)
 }
 
 fn checked_result_size(
@@ -675,27 +729,53 @@ fn open_candidate(
     }
 }
 
-#[derive(Debug)]
-struct CompiledRegex {
+struct CompiledEdit<'a> {
     regex: Regex,
-    can_match_empty: bool,
+    replacement: &'a str,
+    glob: Option<PathGlobFilter>,
 }
 
-fn build_regex(request: &ReplaceRequest) -> Result<CompiledRegex, String> {
-    if request.pattern.is_empty() {
+fn compile_edits(request: &ReplaceRequest) -> Result<Vec<CompiledEdit<'_>>, String> {
+    match (&request.edits, &request.pattern, &request.replacement) {
+        (None, Some(pattern), Some(replacement)) => {
+            Ok(vec![compile_edit(request, None, pattern, replacement)?])
+        }
+        (Some(edits), None, None) if (1..=32).contains(&edits.len()) => edits
+            .iter()
+            .enumerate()
+            .map(|(index, edit)| {
+                compile_edit(request, Some(edit), &edit.pattern, &edit.replacement)
+                    .map_err(|error| format!("Edit {}: {error}", index + 1))
+            })
+            .collect(),
+        _ => Err("Provide either pattern and replacement or 1–32 edits, never both.".to_string()),
+    }
+}
+
+fn compile_edit<'a>(
+    request: &ReplaceRequest,
+    edit: Option<&ReplaceEdit>,
+    pattern: &str,
+    replacement: &'a str,
+) -> Result<CompiledEdit<'a>, String> {
+    if pattern.is_empty() {
         return Err(
             "An empty pattern matches at every position and is almost always a mistake. Give a non-empty pattern."
                 .to_string(),
         );
     }
-    let pattern = if request.literal.unwrap_or(false) {
-        regex::escape(&request.pattern)
+    let pattern = if edit
+        .and_then(|e| e.literal)
+        .or(request.literal)
+        .unwrap_or(false)
+    {
+        regex::escape(pattern)
     } else {
-        request.pattern.clone()
+        pattern.to_string()
     };
     let regex = RegexBuilder::new(&pattern)
-        .case_insensitive(request.case_insensitive.unwrap_or(false))
-        .dot_matches_new_line(request.dot_all.unwrap_or(false))
+        .case_insensitive(edit.and_then(|e| e.case_insensitive).or(request.case_insensitive).unwrap_or(false))
+        .dot_matches_new_line(edit.and_then(|e| e.dot_all).or(request.dot_all).unwrap_or(false))
         .build()
         .map_err(|error| {
             format!(
@@ -707,9 +787,14 @@ fn build_regex(request: &ReplaceRequest) -> Result<CompiledRegex, String> {
             "Invalid regex pattern: {error}\nNote: Rust regex syntax — no lookaround or backreferences; escape literal braces."
         )
     })?;
-    Ok(CompiledRegex {
+    if hir.properties().minimum_len() == Some(0) && request.max_replacements.is_none() {
+        return Err("This pattern can match empty (zero-width) and would insert at every position. Set max_replacements to cap the blast radius, then retry.".to_string());
+    }
+    validate_replacement_references(&regex, replacement)?;
+    Ok(CompiledEdit {
         regex,
-        can_match_empty: hir.properties().minimum_len() == Some(0),
+        replacement,
+        glob: build_glob(edit.and_then(|e| e.glob.as_ref()))?,
     })
 }
 

@@ -14,16 +14,31 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, Weak};
 
+/// One substitution in an ordered replacement. Flags default to the outer values.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceEdit {
+    pub pattern: String,
+    pub replacement: String,
+    #[schemars(with = "Option<Vec<String>>")]
+    pub glob: Option<GlobPatterns>,
+    pub literal: Option<bool>,
+    pub case_insensitive: Option<bool>,
+    pub dot_all: Option<bool>,
+}
+
 /// Parameters for deterministic batch replacement across one file or a project tree.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct ReplaceRequest {
     #[schemars(description = crate::model_guidance::data_description("{dryRun,count,files,failures,skipped,unreachable,truncated}."))]
     #[serde(default)]
     pub data: bool,
-    /// Regex. Escape literal braces.
-    pub pattern: String,
+    /// Single regex. Escape literal braces.
+    pub pattern: Option<String>,
     /// Groups $1 or ${name}. Use ${1}suffix to append text. $$ for literal $, empty to delete.
-    pub replacement: String,
+    pub replacement: Option<String>,
+    /// Instead of pattern + replacement, give 1–32 ordered edits. Each sees prior results, inherits flags and may narrow glob. One total cap. Data includes editCounts in order.
+    pub edits: Option<Vec<ReplaceEdit>>,
     /// File or directory to edit.
     #[schemars(description = crate::model_guidance::local_path_description(
         "File or directory to edit."
@@ -88,7 +103,7 @@ impl ReplaceService {
         Arc::ptr_eq(&self.path_locks, &other.path_locks)
     }
 
-    /// Applies one regex plan across all candidates after a full blast-radius count.
+    /// Applies the replacement plan after counting matches across all candidates.
     pub fn replace(&self, request: ReplaceRequest) -> ToolResponse {
         self.replace_with_limit(
             request,
@@ -134,8 +149,9 @@ mod tests {
     fn request(path: &std::path::Path, pattern: &str, replacement: &str) -> ReplaceRequest {
         ReplaceRequest {
             data: false,
-            pattern: pattern.to_string(),
-            replacement: replacement.to_string(),
+            pattern: Some(pattern.to_string()),
+            replacement: Some(replacement.to_string()),
+            edits: None,
             path: crate::paths::display_path(path),
             glob: None,
             literal: None,
@@ -145,6 +161,75 @@ mod tests {
             dry_run: None,
             encoding: None,
             fallback_encoding: None,
+        }
+    }
+
+    #[test]
+    fn edits_share_the_cap_and_apply_in_order_within_intersecting_globs() {
+        use serde_json::json;
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("a.txt");
+        let other = root.path().join("b.txt");
+        let excluded = root.path().join("ignore.txt");
+        let before = b"\xef\xbb\xbfOLD.\r\nuntouched\n";
+        for path in [&file, &other, &excluded] {
+            std::fs::write(path, before).unwrap();
+        }
+        let mut req: ReplaceRequest = serde_json::from_value(json!({
+            "path": root.path(), "glob": ["*.txt","!ignore.txt"],
+            "edits": [
+                {"pattern":"old.", "replacement":"new", "literal":true},
+                {"pattern":"(new)", "replacement":"${1}er", "glob":["a.txt","ignore.txt"]},
+                {"pattern":"absent","replacement":""}
+            ],
+            "case_insensitive":true, "max_replacements":2, "data":true
+        }))
+        .unwrap();
+        let editor = ReplaceService::new();
+        let refusal = editor.replace(req.clone());
+        assert!(refusal.is_error && response_text(&refusal).contains("3 matches"));
+        req.max_replacements = Some(3);
+        req.dry_run = Some(true);
+        let preview = editor.replace(req.clone()).data.unwrap();
+        assert_eq!(preview["editCounts"], json!([2, 1, 0]));
+        for path in [&file, &other, &excluded] {
+            assert_eq!(std::fs::read(path).unwrap(), before);
+        }
+        req.dry_run = Some(false);
+        let result = editor.replace(req).data.unwrap();
+        assert_eq!(result["editCounts"], preview["editCounts"]);
+        assert_eq!(result["files"], preview["files"]);
+        assert_eq!(
+            std::fs::read(file).unwrap(),
+            b"\xef\xbb\xbfnewer\r\nuntouched\n"
+        );
+        assert_eq!(
+            std::fs::read(other).unwrap(),
+            b"\xef\xbb\xbfnew\r\nuntouched\n"
+        );
+        assert_eq!(std::fs::read(excluded).unwrap(), before);
+    }
+
+    #[test]
+    fn invalid_later_edits_and_incomplete_capped_plans_never_write() {
+        use serde_json::json;
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("a.txt");
+        let large = root.path().join("b.txt");
+        std::fs::write(&file, "old").unwrap();
+        std::fs::write(&large, "old".repeat(1500)).unwrap();
+        let editor = ReplaceService::new();
+        for replacement in ["$missing".to_owned(), "x".repeat(1024)] {
+            let req = serde_json::from_value(json!({
+                "path": root.path(), "max_replacements": 1200,
+                "edits":[
+                    {"pattern":"old", "replacement":"new","glob":["a.txt"]},
+                    {"pattern":"old","replacement":replacement, "glob":["b.txt"]}
+                ]
+            }))
+            .unwrap();
+            assert!(editor.replace_with_limit(req, 1).is_error);
+            assert_eq!(std::fs::read(&file).unwrap(), b"old");
         }
     }
 

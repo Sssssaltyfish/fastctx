@@ -164,6 +164,32 @@ impl TextDocument {
         })
     }
 
+    /// Decode an intermediate edit with the original encoding and newline policy.
+    /// Only the original snapshot can be used for the final compare-and-swap.
+    pub(super) fn intermediate(&self, raw: Vec<u8>) -> Result<Self, String> {
+        let text = self
+            .validated
+            .decode_editable_snapshot(&raw)
+            .map_err(|reason| {
+                format!(
+                    "Cannot decode intermediate edit of {}: {reason}",
+                    self.display_path()
+                )
+            })?;
+        let view = logical_view(text);
+        Ok(Self {
+            requested_path: self.requested_path.clone(),
+            target_path: self.target_path.clone(),
+            raw,
+            validated: self.validated.clone(),
+            logical: view.logical,
+            source_line_endings: view.source_line_endings,
+            eol: self.eol,
+            trailing_newline: self.trailing_newline,
+            unix_mode: self.unix_mode,
+        })
+    }
+
     pub(crate) fn display_path(&self) -> String {
         display_path(&self.requested_path)
     }
@@ -174,6 +200,10 @@ impl TextDocument {
 
     pub(crate) fn original_bytes(&self) -> &[u8] {
         &self.raw
+    }
+
+    pub(super) fn into_bytes(self) -> Vec<u8> {
+        self.raw
     }
 
     pub(crate) fn logical_text(&self) -> &str {
