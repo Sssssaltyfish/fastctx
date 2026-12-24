@@ -1,14 +1,17 @@
 # FastCtx for Codex
 
-Use direct calls when you need to see the result. For deterministic work, pass
-`data: true` inside Code Mode and reduce the result before calling `text()`.
-Both paths use the same MCP tools. This fork requires no Codex host patches.
+Use the default response for reading and `data: true` for computation. The same
+tools support both formats, including on Code Mode-only models. No Codex patch
+or second MCP server is required.
 
 ## Run from source
 
 Build the `codex` branch with `cargo build --locked --release`. Cargo uses its
 normal proxy configuration. The bundled PDFium downloader also reads the
 environment proxy and verifies the pinned archive digest.
+Use `--no-default-features` for a build without PDF support. PDFium loads on
+the first PDF request. Default PDF mode extracts text, while `pdf_mode: "image"`
+renders pages as PNGs for visual inspection. It does no OCR.
 
 Place the executable somewhere stable. Merge the following into your Codex
 config, changing the example path. Keep any existing tool restrictions.
@@ -23,7 +26,7 @@ enabled = true
 [mcp_servers.fastctx]
 command = "C:/Tools/fastctx-codex/fastctx.exe"
 args = ["serve", "--enable-shell"]
-env = { FASTCTX_STANDALONE = "1" }
+env = { FASTCTX_LAZY_SHARED = "1" }
 tool_timeout_sec = 300
 
 [mcp_servers.fastctx.tools.replace]
@@ -41,36 +44,63 @@ Shell commands run in the MCP process environment, independently of Codex's
 built-in shell sandbox. Windows uses Git Bash. Invoke PowerShell like another
 interpreter, e.g. `pwsh -NoProfile -Command 'Get-Date -Format o'`.
 
-`FASTCTX_STANDALONE=1` keeps an engine per MCP session so a transient
-discovery process can exit without affecting other sessions. This trades
-shared search workers for process isolation. Omit it to share the engine.
-This branch's `apply` sets standalone mode and removes the direct-only entry.
-Manual configuration avoids changes to shared output limits and AGENTS.md.
-Use source builds to update this branch.
+### Startup and upgrades
 
-## Example
+This branch's `apply` enables lazy sharing, removes the FastCtx direct-only
+entry and updates the managed block in AGENTS.md. Manual configuration avoids
+changes to shared output limits and AGENTS.md. In a manual profile, **replace**
+the previous `FASTCTX_STANDALONE` setting. Leaving it set to `1` explicitly
+requests per-process isolation. Use source builds to update this branch.
 
-For a quick look, call `grep` directly with `pattern` and `output_mode: "content"`.
-For an exact aggregate without sending every match to the model, run this in
-Code Mode. The helper lives in the calling script.
+With lazy sharing, the stdio proxy handles discovery locally, including a
+`server/discover` probe before `initialize`. The first tool call attaches to the
+shared engine. This keeps temporary tool-list clients from owning the engine
+in a Windows job that terminates child processes on close. If the handshake
+cannot be safely handed off or the shared runtime is unavailable, the session
+can continue locally. Shell commands and writes are never retried on disconnect.
+
+For long-lived jobs across independent Codex processes on Windows, start
+`fastctx runtime-host --resident` in a separate terminal **before** the first
+tool call, under the same user with the same build. Keep it running. Starting
+a second host does not take ownership of an existing one. Otherwise Windows
+may terminate the engine when the MCP client that launched it exits, even if
+the engine has other users. Affected in-flight requests can fail.
+
+On hosts with deferred MCP tools, Codex exposes a short namespace description
+and provides the tools through `ALL_TOOLS`. Leave Codex's exposure settings
+at their defaults unless you need different behavior. The AGENTS.md block
+only sets preferences for tool choice and how much output to print.
+
+## Code Mode examples
+
+For a quick look, use a direct call if available or forward the normal content
+in Code Mode. On hosts without `content()`, print the text blocks with `text()`.
 
 ```js
-async function data(tool, args) {
-  const r = await tool({ ...args, data: true })
-  if (r.isError || !r.structuredContent) throw Error(r.content[0]?.text ?? "Missing data")
-  return r.structuredContent
+const r = await tools.mcp__fastctx__grep({ pattern: "TODO", output_mode: "content", head_limit: 5 })
+content(r.content)
+```
+
+For totals use `output_mode: "summary"`. For per-file analysis this example
+finds the largest count, keeping all pages in the script. Helpers are local
+to the Code Mode call. Stop iterating as soon as the question is answered.
+
+```js
+async function* pages(name, args) {
+  let offset = args.offset
+  do {
+    const r = await tools["mcp__fastctx__" + name]({ ...args, offset, data: true })
+    if (r.isError || !r.structuredContent) throw Error(r.content[0]?.text ?? "Missing data")
+    yield r.structuredContent
+    offset = r.structuredContent.nextOffset
+  } while (offset != null)
 }
-let offset = 0, count = 0, files = 0
-do {
-  const page = await data(tools.mcp__fastctx__grep, {
-    pattern: "TODO", type: "rust", output_mode: "count", offset
-  })
+let top = null
+for await (const page of pages("grep", { pattern: "TODO", type: "rust", output_mode: "count" })) {
   if (page.skipped) throw Error("Incomplete scan")
-  for (const row of page.matches) count += row.count
-  files += page.matches.length
-  offset = page.nextOffset
-} while (offset != null)
-text({ files, count })
+  for (const row of page.matches) if (!top || row.count > top.count) top = row
+}
+text(top)
 ```
 
 ## Result contract
@@ -87,7 +117,7 @@ you print them. Host diagnostics and tool history are separate.
 | grep | `matches` contains paths, per-file `{path,count}` or `{path,line,text}` with requested context. Summary returns `{count,files,skipped}` |
 | inspect_local_file | Decoded text with line endings, `offset`, `totalLines`, `encoding`, `path`. Batch `files` keeps order and per-file errors. Use direct calls for hex, images and PDFs |
 | replace | `dryRun`, `count`, `fileCount`, `files`, `failed`, `failures`, `skipped`, `unreachable`, `truncated`. Inspect failures even on success |
-| run | Merged, decoded line output, `exitCode`, `durationMs`, `timedOut`, `truncated`. Check exit code before parsing output |
+| run | Separate `stdout` and `stderr` strings, `exitCode`, `durationMs`, `timedOut`, `truncated`, plus per-stream flags such as `stdoutTruncated` and `stderrLossy` |
 | run_background | `jobId` and `log`. Pass the ID back as `job_id` |
 | job_list | `jobs` with command, cwd, startedAt, jobId, status and exitCode |
 | job_output | Status, exitCode, numbered lines, omittedRanges, captureFailed, truncated, totalLines and log. Same cursor as text mode. Use `after_seq` to replay |
@@ -99,3 +129,9 @@ Data pages target 1 MiB of rows or decoded text before envelope overhead.
 Grep accepts up to 10,000 rows per page. Oversized individual lines and
 batches need smaller requests. A truncated write report never warrants
 repeating the write automatically.
+
+For structured `run`, use `stdout` in place of the earlier merged `output`
+field. Both streams retain their own line endings and are drained concurrently,
+with a 1 MiB prefix limit per stream before and after decoding. Check the exit
+code, timeout and stream flags before parsing. Human-readable foreground output
+and background job logs still merge the streams.

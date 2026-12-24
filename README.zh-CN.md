@@ -13,7 +13,11 @@ FastCtx 是一个纯本地的 Rust 工具运行时，通过 MCP 提供文件读�
 
 每个 `fastctx serve` 进程都是一个轻量 stdio 代理。同一用户、同一 FastCtx 构建的代理共享一个私有本地控制中心，包括它的搜索执行器和全局准入上限；而每条 MCP 连接各自保留自己的工作目录、原生环境、取消状态和后台输出游标。
 
-MCP 会话只由宿主结束，不会因为共享运行时出问题而中断。控制中心不可达时，代理会把无法完成的调用逐条显式报错，再连上一个替代引擎（新拉起一个，或直接在代理自己进程内运行），并在同一条 stdio 通道上继续工作；有副作用的调用绝不重放。控制中心自身则在用过它的宿主进程还活着时一直驻留，等最后一个宿主退出、且没有连接、没有在执行的请求、没有运行中的后台任务之后，再过十分钟退出。
+Codex 配置使用 `FASTCTX_LAZY_SHARED=1`。临时客户端在本进程查询工具列表，正常会话在第一次调用工具时接入共享引擎。宿主、连接、请求和后台任务全部结束后，引擎空闲十分钟会退出。Windows 关闭启动它的进程树时，引擎可能提前退出。代理会报告中断的调用并尝试重连，不自动重放命令。需要跨进程常驻时，参见[启动与升级](CODEX.md#startup-and-upgrades)。
+
+阅读结果时省略 `data`。在 Code Mode 中串联操作时，传入 `data: true`，在脚本内使用 `structuredContent`。此时前台命令分别返回 `stdout` 和 `stderr`。[示例与结果字段](CODEX.md#code-mode-examples)。
+
+### 上游版本安装方式
 
 ```console
 npm install --global fastctx
@@ -120,7 +124,7 @@ fastctx unapply --yes
 
 ### 工具上限与设置重置
 
-grep/glob 默认使用自动并行度：操作系统报告的可用并行度，最高 16。在 **配置 → 搜索** 中，可用 ←/→ 选择预设，也可按 Enter 输入 `auto` 或界面显示的 `1..=最大值` 范围内任意整数。该设置在共享控制中心启动时读取；控制中心重启后生效，而控制中心要等用过它的 Codex 进程全部退出才会重启。不需要重新接入。
+grep 和 glob 默认采用操作系统报告的可用并行度，最高 16。在 **配置 → 搜索** 中，可用 ←/→ 选择预设，也可按 Enter 输入 `auto` 或界面显示的 `1..=最大值` 范围内任意整数。设置在引擎下次启动时生效。如果手动启动了 `runtime-host --resident`，请在空闲时重启它。
 
 也可以在 `~/.fastctx/config.toml` 中手工写入同一设置：
 
@@ -321,7 +325,7 @@ V:/repo/src/edit/locks.rs
 
 ### `run`
 
-`run` 前台执行 Bash 命令，返回合并后的 stdout、stderr 和退出码。Windows 使用 Git Bash，macOS 和 Linux 使用系统 Bash。
+`run` 前台执行 Bash 命令。默认文本结果合并 stdout 和 stderr，附带退出码。指定 `data: true` 后分别返回两个输出流。Windows 使用 Git Bash，macOS 和 Linux 使用系统 Bash。
 
 ```json
 {

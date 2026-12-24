@@ -13,7 +13,11 @@ Repository operations run in a persistent process with stable input schemas and 
 
 Each `fastctx serve` process is a thin stdio proxy. Proxies for the same user and FastCtx build share one private local control center, including its search executor and global admission limits, while every MCP connection keeps its own working directory, native environment, cancellation state, and background-output cursor.
 
-An MCP session ends when its host ends it, never because the shared runtime had a problem. If the control center becomes unreachable, the proxy answers the calls it can no longer complete with an explicit error, reconnects to a replacement — starting one, or running the engine inside the proxy itself — and carries on over the same stdio transport. Side-effecting calls are never replayed. The control center itself stays resident while any host process that used it is still running, and exits ten minutes after the last of them is gone, with no connection, no active request, and no running background job.
+The Codex profile uses `FASTCTX_LAZY_SHARED=1` so temporary discovery clients list tools locally. The first tool call normally connects to the shared engine. Its idle timer allows ten minutes after the last host, connection, request and job have gone. On Windows, closing the process tree that launched the engine can end it earlier. The proxy reports interrupted calls and tries to reconnect without repeating commands. See [startup and upgrades](CODEX.md#startup-and-upgrades) for independent hosting.
+
+For reading, omit `data`. For Code Mode pipelines, set `data: true` and consume `structuredContent` inside the script. Foreground commands in this mode return separate `stdout` and `stderr`. [Examples and result fields](CODEX.md#code-mode-examples).
+
+### Upstream installation
 
 ```console
 npm install --global fastctx
@@ -120,7 +124,7 @@ fastctx unapply --yes
 
 ### Tool limits and settings reset
 
-grep/glob uses automatic parallelism by default: the operating system's available parallelism, capped at 16. In **Config → Search**, choose a preset with ←/→ or press Enter and type `auto` or any integer in the displayed `1..=maximum` range. The setting is loaded when the shared control center starts and takes effect after that control center restarts, which happens once every Codex process using it has exited. Reconnecting is not required.
+By default grep and glob use the operating system's available parallelism, capped at 16. In **Config → Search**, choose a preset with ←/→ or press Enter and type `auto` or any integer in the displayed `1..=maximum` range. Changes take effect on the next engine start. If you started `runtime-host --resident` yourself, restart it when idle.
 
 The same setting can be written manually in `~/.fastctx/config.toml`:
 
@@ -327,7 +331,7 @@ Each file is checked again before commit. Writes use atomic replacement in the s
 
 ### `run`
 
-`run` executes a Bash command in the foreground and returns merged stdout, stderr, and the exit code. It uses Git Bash on Windows and the system Bash on macOS and Linux.
+`run` executes a Bash command in the foreground using Git Bash on Windows or the system Bash on macOS and Linux. The default text response merges stdout and stderr and includes the exit code. Use `data: true` for separate streams.
 
 ```json
 {
