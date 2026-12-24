@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 const BEGIN_MARKER: &str = "<!-- fastctx:begin -->";
 const END_MARKER: &str = "<!-- fastctx:end -->";
-pub(crate) const MANAGED_SECTION_CONTRACT_ID: &str = "guidance-codex-v3";
+pub(crate) const MANAGED_SECTION_CONTRACT_ID: &str = "guidance-codex-v4";
 const LEGACY_BEGIN_MARKER: &str = "<!-- fastread:begin -->";
 const LEGACY_END_MARKER: &str = "<!-- fastread:end -->";
 const LEGACY_FASTREAD_SECTION: &str = concat!(
@@ -157,11 +157,14 @@ pub(crate) enum KnownLegacyGuidance {
     CodexV1,
     /// Short routing preferences before the shell command mappings.
     CodexV2,
+    /// Shell command mappings before the local script guidance.
+    CodexV3,
 }
 
 impl KnownLegacyGuidance {
     /// Every superseded release this build still recognises, newest first.
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
+        Self::CodexV3,
         Self::CodexV2,
         Self::CodexV1,
         Self::DirectOnly,
@@ -171,6 +174,21 @@ impl KnownLegacyGuidance {
 
     fn guidance(self) -> (&'static str, &'static str) {
         match self {
+            Self::CodexV3 => (
+                concat!(
+                    "## FastCtx\n",
+                    "For local files, including file URLs, prefer FastCtx over shell commands.\n",
+                    "- Read files with `inspect_local_file` in place of `cat` or `Get-Content`. Batch related reads.\n",
+                    "- Search contents with `grep` in place of `rg` or `Select-String`.\n",
+                    "- Find files by path with `glob` in place of `find` or `Get-ChildItem`.\n",
+                    "- Use FastCtx's `replace` for mechanical edits in place of `sed -i`. Use `apply_patch` for semantic changes.\n",
+                ),
+                concat!(
+                    "Prefer FastCtx Bash over the built-in shell for other noninteractive commands. ",
+                    "Use `run` for Git, builds and tests, and `run_background` for long jobs. ",
+                    "Use `pwsh` for PowerShell-specific work.\n",
+                ),
+            ),
             Self::CodexV2 => (
                 concat!(
                     "Prefer FastCtx for local files. Use FastCtx's `replace` for mechanical edits and apply_patch for semantic edits.\n",
@@ -214,6 +232,9 @@ impl KnownLegacyGuidance {
                 output.push('\n');
             }
             output.push_str(shell_guidance);
+        }
+        if self == Self::CodexV3 {
+            output.push_str("\nIn Code Mode, chain deterministic steps and print only what you need for the next decision.\n");
         }
         output.push_str(END_MARKER);
         output
@@ -263,20 +284,19 @@ pub fn section(fastshell_enabled: bool) -> String {
     output.push('\n');
     output.push_str(concat!(
         "## FastCtx\n",
-        "For local files, including file URLs, prefer FastCtx over shell commands.\n",
-        "- Read files with `inspect_local_file` in place of `cat` or `Get-Content`. Batch related reads.\n",
-        "- Search contents with `grep` in place of `rg` or `Select-String`.\n",
-        "- Find files by path with `glob` in place of `find` or `Get-ChildItem`.\n",
-        "- Use FastCtx's `replace` for mechanical edits in place of `sed -i`. Use `apply_patch` for semantic changes.\n",
+        "Use Code Mode to combine tool APIs, e.g. rank search hits and batch-read selected ranges. ",
+        "Run scripts where the data lives to use project libraries, transform files together or diagnose remote systems. ",
+        "Both can return just the evidence needed for the next decision.\n",
+        "- For local excerpts, mixed encodings or images, use `inspect_local_file` in place of `cat` or `Get-Content`.\n",
+        "- For paged or structured search results, use `grep` (content) and `glob` (paths) in place of `rg` and `find`.\n",
+        "- Use FastCtx's `replace` for ordered substitutions with previews and change checks, `apply_patch` for focused edits.\n",
     ));
     if fastshell_enabled {
         output.push_str(concat!(
-            "\nPrefer FastCtx Bash over the built-in shell for other noninteractive commands. ",
-            "Use `run` for Git, builds and tests, and `run_background` for long jobs. ",
-            "Use `pwsh` for PowerShell-specific work.\n",
+            "- Use FastCtx Bash (`run`) for Bash pipelines and heredocs, including Node, Python or `pwsh` scripts. ",
+            "Use `run_background` for jobs that need a persistent log.\n",
         ));
     }
-    output.push_str("\nIn Code Mode, chain deterministic steps and print only what you need for the next decision.\n");
     output.push_str(END_MARKER);
     output
 }

@@ -69,8 +69,8 @@ the engine has other users. Affected in-flight requests can fail.
 On hosts with deferred MCP tools, Codex exposes a short namespace description
 and provides the tools through `ALL_TOOLS`. Leave Codex's exposure settings
 at their defaults unless you need different behavior. The managed AGENTS.md
-block maps familiar shell commands to FastCtx tools and explains when to use
-Code Mode. Shell preferences appear only when FastShell is enabled. The MCP
+block gives examples of when to use each tool, Code Mode and scripts.
+Bash guidance appears only when FastShell is enabled. The MCP
 namespace summarizes available capabilities. Each tool's `data` parameter
 describes how to consume its structured result.
 
@@ -88,6 +88,14 @@ removes script access. Omitting `deferred` can move definitions into the
 initial request.
 
 ## Code Mode examples
+
+Choose the execution environment that already has the inputs and operations.
+Code Mode can combine typed results from several tools, for example by ranking
+search hits and fetching the most relevant lines. A process in the project
+can import its parser, transform a tree of files, and check the results in
+one run. For SSH or WSL diagnostics, run the script at the destination. Both
+can branch, loop, and report just the evidence needed for the next decision.
+They compose too: a Code Mode call can launch a script and use its result.
 
 Split batch reads into at most 32 text ranges per call. For commands,
 check the exit status and print only the output needed for the next step.
@@ -130,6 +138,40 @@ for await (const page of pages("grep", { pattern: "TODO", type: "rust", output_m
 text(top)
 ```
 
+### Ordered substitutions
+
+For a single change use `pattern` and `replacement` as before. For several
+related substitutions, supply `edits` instead. A call accepts 1–32 edits.
+
+```js
+const batch = {
+  path: "/project",
+  glob: ["src/**/*.ts", "!**/*.test.ts"],
+  literal: true,
+  edits: [
+    { pattern: "oldClient.", replacement: "client." },
+    { glob: ["src/api/**"], pattern: "client.fetch(", replacement: "client.get(" }
+  ],
+  max_replacements: 50,
+  data: true
+}
+const r = await tools.mcp__fastctx__replace({ ...batch, dry_run: true })
+if (r.isError) throw Error(r.content[0]?.text)
+const { editCounts, failed, skipped, unreachable } = r.structuredContent
+text({ editCounts, failed, skipped, unreachable })
+```
+
+Each edit sees the preceding edits' results. Its optional `glob` narrows
+the outer filter. It can override `literal`, `case_insensitive` and `dot_all`.
+The total cap counts every match across files and steps, including text
+matched again later. Text previews label steps from 1 and show the line
+at that step. Structured `editCounts` follows the input order.
+
+Apply the same batch with `dry_run: false` after reviewing it. This re-plans
+against current files. Each file is checked against its original snapshot
+and committed at most once. A concurrent change can fail one file while
+others succeed. Check the failure list before deciding what to retry.
+
 ## Result contract
 
 Direct calls keep the normal text or media response. With `data: true`, success
@@ -143,7 +185,7 @@ you print them. Host diagnostics and tool history are separate.
 | glob | `files` contains absolute paths or `{path,bytes,modified}` for details |
 | grep | `matches` contains paths, per-file `{path,count}` or `{path,line,text}` with requested context. Summary returns `{count,files,skipped}` |
 | inspect_local_file | Decoded text with line endings, `offset`, `totalLines`, `encoding`, `path`. Batch `files` keeps order and per-file errors. Use direct calls for hex, images and PDFs |
-| replace | `dryRun`, `count`, `fileCount`, `files`, `failed`, `failures`, `skipped`, `unreachable`, `truncated`. Inspect failures even on success |
+| replace | `dryRun`, `count`, `fileCount`, `files`, `failed`, `failures`, `skipped`, `unreachable`, `truncated`, plus `editCounts` for batches. Inspect failures even on success |
 | run | Separate `stdout` and `stderr` strings, `exitCode`, `durationMs`, `timedOut`, `truncated`, plus per-stream flags such as `stdoutTruncated` and `stderrLossy` |
 | run_background | `jobId` and `log`. Pass the ID back as `job_id` |
 | job_list | `jobs` with command, cwd, startedAt, jobId, status and exitCode |
