@@ -11,8 +11,8 @@ in [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md).
 
 ## Overview
 
-- Apache License 2.0: 239
-- MIT License: 63
+- Apache License 2.0: 235
+- MIT License: 62
 - Unicode License v3: 19
 - ISC License: 4
 - BSD 3-Clause "New" or "Revised" License: 2
@@ -2616,7 +2616,6 @@ Used by:
 - [hex 0.4.3](https://github.com/KokaKiwi/rust-hex)
 - [is_terminal_polyfill 1.70.2](https://github.com/polyfill-rs/is_terminal_polyfill)
 - [once_cell_polyfill 1.70.2](https://github.com/polyfill-rs/once_cell_polyfill)
-- [quick-error 2.0.1](http://github.com/tailhook/quick-error)
 - [serde_spanned 0.6.9](https://github.com/toml-rs/toml)
 - [stringprep 0.1.5](https://github.com/sfackler/rust-stringprep)
 - [toml_datetime 0.6.11](https://github.com/toml-rs/toml)
@@ -4108,8 +4107,6 @@ limitations under the License.
 
 Used by:
 
-- [gif 0.14.2](https://github.com/image-rs/image-gif)
-- [weezl 0.1.12](https://github.com/image-rs/weezl)
 - [weezl 0.2.1](https://github.com/image-rs/weezl)
 
 ```text
@@ -5964,7 +5961,6 @@ Used by:
 - [dyn-clone 1.0.20](https://github.com/dtolnay/dyn-clone)
 - [fdeflate 0.3.7](https://github.com/image-rs/fdeflate)
 - [ident_case 1.0.1](https://github.com/TedDriggs/ident_case)
-- [image-webp 0.2.4](https://github.com/image-rs/image-webp)
 - [image 0.25.9](https://github.com/image-rs/image)
 - [indoc 2.0.7](https://github.com/dtolnay/indoc)
 - [itoa 1.0.18](https://github.com/dtolnay/itoa)
@@ -7613,37 +7609,6 @@ Used by:
 The MIT License (MIT)
 
 Copyright (c) 2016 Jelte Fennema
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-```
-
-## MIT License
-
-Used by:
-
-- [color_quant 1.1.0](https://github.com/image-rs/color_quant.git)
-
-```text
-The MIT License (MIT)
-
-Copyright (c) 2016 PistonDevelopers
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
