@@ -10,6 +10,7 @@ use fastctx::glob_tool::{FilterMode, GlobRequest};
 #[cfg(unix)]
 fn request(path: &std::path::Path, pattern: &str) -> GlobRequest {
     GlobRequest {
+        data: false,
         pattern: GlobPatterns::One(pattern.to_string()),
         path: Some(normalized(path)),
         filter_mode: None,

@@ -139,12 +139,21 @@ pub(crate) fn format_foreground(
     exit_code: i32,
     timeout_ms: Option<u64>,
     encoding: Option<OutputEncoding>,
+    data_duration_ms: Option<u128>,
 ) -> ToolResponse {
     let budget = match run_token_budget() {
         Ok(budget) => budget,
         Err(error) => return ToolResponse::error(error),
     };
-    format_foreground_with_budget(output, command, exit_code, timeout_ms, encoding, budget)
+    format_foreground_with_budget(
+        output,
+        command,
+        exit_code,
+        timeout_ms,
+        encoding,
+        budget,
+        data_duration_ms,
+    )
 }
 
 fn format_foreground_with_budget(
@@ -154,6 +163,7 @@ fn format_foreground_with_budget(
     timeout_ms: Option<u64>,
     encoding: Option<OutputEncoding>,
     budget: TokenBudget,
+    data_duration_ms: Option<u128>,
 ) -> ToolResponse {
     let retained = output.retained_lines();
     let encoded = retained
@@ -170,6 +180,23 @@ fn format_foreground_with_budget(
     let lines = decoded.lines;
     let total = output.total_lines();
     let dropped = output.dropped_lines();
+    if let Some(duration) = data_duration_ms {
+        let mut merged = String::new();
+        let mut truncated = dropped != 0 || decoded.had_truncation;
+        for (i, line) in lines.iter().enumerate() {
+            if merged.len() + line.len() + usize::from(i > 0) > crate::model::DATA_BYTES {
+                truncated = true;
+                break;
+            }
+            if i > 0 {
+                merged.push('\n');
+            }
+            merged.push_str(line);
+        }
+        return ToolResponse::data(
+            serde_json::json!({"output":merged,"exitCode":exit_code,"timedOut":timeout_ms.is_some(),"truncated":truncated,"durationMs":duration}),
+        );
+    }
     let trailing = join_notes(
         decoded.transcoding_note.as_deref(),
         apply_patch_hint::misuse_note(command, exit_code, timeout_ms).as_deref(),

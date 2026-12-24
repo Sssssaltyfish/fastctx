@@ -43,6 +43,7 @@ pub(crate) struct JobManager {
 }
 
 pub(crate) struct BackgroundLaunch<'a> {
+    pub(crate) data: bool,
     pub(crate) bash: &'a Path,
     pub(crate) command: &'a str,
     pub(crate) cwd: &'a Path,
@@ -191,6 +192,7 @@ impl JobManager {
 
     pub(crate) fn start(&self, launch: BackgroundLaunch<'_>) -> ToolResponse {
         let BackgroundLaunch {
+            data,
             bash,
             command,
             cwd,
@@ -288,6 +290,11 @@ impl JobManager {
         match host::launch_supervisor(executable, &spec) {
             Ok(()) => {
                 self.background.track_id(&job_id, SystemTime::now());
+                if data {
+                    return ToolResponse::data(
+                        serde_json::json!({"jobId":job_id,"log":display_path(&log_path)}),
+                    );
+                }
                 ToolResponse::text(terminal)
             }
             Err(error) => {
@@ -312,6 +319,7 @@ impl JobManager {
         wait_ms: u64,
         after_seq: Option<u64>,
         encoding: Option<OutputEncoding>,
+        data: bool,
         cancelled: impl Fn() -> bool,
     ) -> ToolResponse {
         let paths = match self.paths() {
@@ -382,7 +390,7 @@ impl JobManager {
                 ));
             }
         };
-        let page = loop {
+        let (response, cursor_seq) = loop {
             let snapshot = match load_output_snapshot(&record, anchor, default_encoding, budget) {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
@@ -399,8 +407,11 @@ impl JobManager {
                     return ToolResponse::error(error);
                 }
             };
+            if data {
+                break data_snapshot(&snapshot, encoding);
+            }
             match format_snapshot(job_id, wait_ms, &snapshot, encoding, budget) {
-                Ok(page) => break page,
+                Ok(page) => break (ToolResponse::text(page.response), page.cursor_seq),
                 Err(error) => {
                     if error.to_ascii_lowercase().contains("too small to return") {
                         match relax_tool_token_budget(JOB_OUTPUT_TOKEN_BUDGET_ENV) {
@@ -416,7 +427,7 @@ impl JobManager {
                 }
             }
         };
-        if let Some(cursor_seq) = page.cursor_seq {
+        if let Some(cursor_seq) = cursor_seq {
             let mut cursors = self.cursors.lock().unwrap();
             let cursor = cursors.entry(job_id.to_string()).or_insert(0);
             *cursor = (*cursor).max(cursor_seq);
@@ -424,10 +435,10 @@ impl JobManager {
         if !record.status.is_running() {
             self.background.remove(job_id);
         }
-        ToolResponse::text(page.response)
+        response
     }
 
-    pub(crate) fn kill(&self, job_id: &str) -> ToolResponse {
+    pub(crate) fn kill(&self, job_id: &str, data: bool) -> ToolResponse {
         let paths = match self.paths() {
             Ok(paths) => paths,
             Err(error) => return ToolResponse::error(error),
@@ -454,6 +465,16 @@ impl JobManager {
             return ToolResponse::error(budget_too_small_message(budget));
         }
         let response = match terminate(paths, job_id) {
+            Ok(state) if data => {
+                let (status, exit) = match state {
+                    KillState::Killed => ("killed", None),
+                    KillState::AlreadyInterrupted => ("interrupted", None),
+                    KillState::AlreadyExited(code) => ("exited", Some(code)),
+                };
+                ToolResponse::data(
+                    serde_json::json!({"jobId":job_id,"status":status,"exitCode":exit}),
+                )
+            }
             Ok(KillState::Killed) => ToolResponse::text(killed),
             Ok(KillState::AlreadyExited(code)) => global_terminal(format!(
                 "(Complete: job {job_id} had already exited with code {code}.)"
@@ -479,6 +500,7 @@ impl JobManager {
         status: JobListStatus,
         offset: u64,
         limit: Option<u64>,
+        data: bool,
     ) -> ToolResponse {
         let paths = match self.paths() {
             Ok(paths) => paths,
@@ -495,7 +517,21 @@ impl JobManager {
                 Err(error) => return ToolResponse::error(error),
             },
         };
-        format_job_list(registry.records, status, offset, limit)
+        let mut records = registry.records;
+        filter_and_sort(&mut records, status);
+        if data {
+            let offset = usize::try_from(offset).unwrap_or(usize::MAX);
+            let mut page = crate::model::DataPage::new(offset, limit as usize);
+            for record in records.iter().skip(offset) {
+                if !page.push(|| {
+                    let (status,exit)=data_status(&record.status);
+                    Ok(serde_json::json!({"jobId":record.id,"status":status,"exitCode":exit,
+                        "command":record.meta.command,"cwd":record.meta.cwd,"startedAt":record.meta.started_at}))
+                }) {break;}
+            }
+            return page.finish("jobs", 0);
+        }
+        format_job_list(records, status, offset, limit)
     }
 
     fn paths(&self) -> Result<&ControlPaths, String> {
@@ -549,6 +585,55 @@ impl Default for JobManager {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn data_status(status: &JobStatus) -> (&'static str, Option<i32>) {
+    match status {
+        JobStatus::Running => ("running", None),
+        JobStatus::Interrupted => ("interrupted", None),
+        JobStatus::Exited(exit) if exit.was_killed() => ("killed", Some(exit.exit_code)),
+        JobStatus::Exited(exit) => ("exited", Some(exit.exit_code)),
+    }
+}
+
+fn data_snapshot(
+    snapshot: &OutputSnapshot,
+    encoding: Option<OutputEncoding>,
+) -> (ToolResponse, Option<u64>) {
+    use serde_json::json;
+    let mut selected = select_lines(snapshot, snapshot.head.len(), snapshot.tail.len());
+    let encoded = selected
+        .iter()
+        .map(|line| line.encoded_line())
+        .collect::<Vec<_>>();
+    let decoded = decode_job(&encoded, encoding, snapshot.default_encoding);
+    let mut lines = Vec::new();
+    let mut bytes = 0;
+    for ((line, text), truncated) in selected
+        .iter()
+        .zip(decoded.lines)
+        .zip(decoded.truncated_per_line)
+    {
+        let row = json!({"seq":line.seq,"text":text,"truncated":truncated});
+        bytes += row.to_string().len() + 1;
+        if bytes > crate::model::DATA_BYTES {
+            break;
+        }
+        lines.push(row);
+    }
+    selected.truncate(lines.len());
+    let cursor = selected.last().map(|line| line.seq);
+    let omitted = omitted_ranges(snapshot, &selected);
+    let (status, exit) = data_status(&snapshot.status);
+    let truncated = !omitted.is_empty()
+        || snapshot.legacy_loss
+        || snapshot.output_truncation.is_some()
+        || snapshot.capture_error.is_some()
+        || lines.iter().any(|l| l["truncated"] == true);
+    let result = json!({"status":status,"exitCode":exit,"lines":lines,"omittedRanges":omitted,
+        "truncated":truncated,"captureFailed":snapshot.capture_error.is_some(),"totalLines":snapshot.total_lines,
+        "log":snapshot.direct_log.as_deref().map(display_path)});
+    (ToolResponse::data(result), cursor)
 }
 
 fn format_snapshot(
@@ -1055,7 +1140,7 @@ fn format_job_list(
         Err(error) => return ToolResponse::error(error),
     };
     loop {
-        let response = format_job_list_with_budget(records.clone(), status, offset, limit, budget);
+        let response = format_job_list_with_budget(&records, status, offset, limit, budget);
         let starved = response.is_error
             && response.content.iter().any(|content| {
                 matches!(content, crate::ToolContent::Text(text) if text.to_ascii_lowercase().contains("too small to return"))
@@ -1074,21 +1159,12 @@ fn format_job_list(
     }
 }
 
-fn format_job_list_with_budget(
-    mut records: Vec<JobRecord>,
-    status: JobListStatus,
-    offset: u64,
-    limit: u64,
-    budget: TokenBudget,
-) -> ToolResponse {
+fn filter_and_sort(records: &mut Vec<JobRecord>, status: JobListStatus) {
     records.retain(|record| match status {
         JobListStatus::Running => record.status.is_running(),
         JobListStatus::Finished => !record.status.is_running(),
         JobListStatus::All => true,
     });
-    if records.is_empty() {
-        return terminal_response(empty_job_list_terminal(status), budget);
-    }
     records.sort_by(
         |left, right| match (left.status.is_running(), right.status.is_running()) {
             (true, false) => std::cmp::Ordering::Less,
@@ -1100,6 +1176,18 @@ fn format_job_list_with_budget(
                 .then_with(|| right.id.cmp(&left.id)),
         },
     );
+}
+
+fn format_job_list_with_budget(
+    records: &[JobRecord],
+    status: JobListStatus,
+    offset: u64,
+    limit: u64,
+    budget: TokenBudget,
+) -> ToolResponse {
+    if records.is_empty() {
+        return terminal_response(empty_job_list_terminal(status), budget);
+    }
     let running = records
         .iter()
         .filter(|record| record.status.is_running())
@@ -1514,6 +1602,7 @@ mod tests {
         let environment =
             crate::session::SessionEnvironment::new(temp.path().to_path_buf(), Vec::new());
         let response = manager.start(BackgroundLaunch {
+            data: false,
             bash: &bash,
             command: "printf should-not-run",
             cwd: temp.path(),

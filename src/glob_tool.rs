@@ -83,6 +83,9 @@ pub enum GlobOutputMode {
 /// Parameters for the glob tool.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct GlobRequest {
+    /// Code Mode only: return {files,nextOffset,skipped}. files contains paths or details objects.
+    #[serde(default)]
+    pub data: bool,
     /// Globs to match files, e.g. ["**/*.rs", "!tests/**"]. A leading `!` excludes and always wins; negative-only patterns list every other file.
     // Published as a plain string array rather than the string-or-array union the type
     // accepts. A union is the one construct no provider subset takes: Gemini rejects a
@@ -92,14 +95,14 @@ pub struct GlobRequest {
     pub pattern: GlobPatterns,
     /// Directory to search; omit for the session working directory.
     #[schemars(description = crate::model_guidance::local_path_description(
-        "Directory to search. Omit for the session working directory; when provided, it must name an existing directory."
+        "Directory, defaults to cwd."
     ))]
     pub path: Option<String>,
-    /// "ignore" respects only plain .ignore files; "all" disables that filtering. Both include hidden files and .git, and neither reads any Git ignore source. The legacy value "project" is accepted as "ignore" but is not published.
+    /// Default respects .ignore only. all disables it.
     pub filter_mode: Option<FilterMode>,
     /// "path" = byte-order path sort. "modified" = most recently modified first.
     pub sort: Option<SortMode>,
-    /// "paths" (default) returns one path per line. "details" returns one compact JSON object per line as {"path":"...","bytes":123,"modified":"YYYY-MM-DDTHH:MM:SS.NNNNNNNNNZ"}.
+    /// Paths by default. Details include bytes and modified (UTC).
     pub output_mode: Option<GlobOutputMode>,
     /// Skip the first N results — for paging.
     pub offset: Option<usize>,
@@ -181,15 +184,14 @@ fn glob_files_with_execution_unadapted(
         &root,
         &matcher,
         request.filter_mode.unwrap_or_default(),
-        sort,
-        output_mode,
+        sort == SortMode::Modified || output_mode == GlobOutputMode::Details,
+        !request.data && output_mode == GlobOutputMode::Details,
         operation,
         executor,
     ) {
         Ok(collected) => collected,
         Err(message) => return ToolResponse::error(message),
     };
-    let report = SkipReport::new(&collected.skipped);
     let matches = match sort_cancelable(
         collected.items,
         move |left, right| compare_match_entries(sort, left, right),
@@ -199,6 +201,25 @@ fn glob_files_with_execution_unadapted(
         Ok(sorted) => sorted.items,
         Err(error) => return ToolResponse::error(error.to_string()),
     };
+    if request.data {
+        let offset = request.offset.unwrap_or(0);
+        let mut page = crate::model::DataPage::new(offset, limit);
+        for entry in matches.iter().skip(offset) {
+            if !page.push(|| match output_mode {
+                GlobOutputMode::Paths => Ok(serde_json::json!(entry.path.display.as_ref())),
+                GlobOutputMode::Details => {
+                    serde_json::to_value(match_details(&entry.path)?).map_err(io::Error::other)
+                }
+            }) {
+                break;
+            }
+        }
+        return page.finish(
+            "files",
+            collected.skipped.listed().count() + collected.skipped.unlisted(),
+        );
+    }
+    let report = SkipReport::new(&collected.skipped);
     format_matches(
         &matches,
         &report,
@@ -235,8 +256,8 @@ fn collect_matches(
     root: &ResolvedRoot,
     matcher: &PathGlobFilter,
     filter_mode: FilterMode,
-    sort: SortMode,
-    output_mode: GlobOutputMode,
+    include_modified: bool,
+    render_details: bool,
     operation: &OperationCtx,
     executor: &Arc<GrepGlobExecutor>,
 ) -> Result<TraversalCollection<MatchEntry>, String> {
@@ -279,7 +300,7 @@ fn collect_matches(
             {
                 return Ok(None);
             }
-            evaluate_match(root, entry, matcher, sort, output_mode)
+            evaluate_match(root, entry, matcher, include_modified, render_details)
         },
     )
 }
@@ -310,16 +331,15 @@ fn evaluate_match(
     root: &ResolvedRoot,
     entry: &ignore::DirEntry,
     matcher: &PathGlobFilter,
-    sort: SortMode,
-    output_mode: GlobOutputMode,
+    include_modified: bool,
+    render_details: bool,
 ) -> Result<Option<MatchEntry>, TraversalFailure> {
     let path = entry.path();
     let preliminary = PathRecord::without_metadata(path, &root.native);
     if !matcher.is_match(preliminary.relative_match.as_ref()) {
         return Ok(None);
     }
-    if sort == SortMode::Path
-        && output_mode == GlobOutputMode::Paths
+    if !include_modified
         && entry
             .file_type()
             .is_some_and(|file_type| file_type.is_file())
@@ -355,10 +375,9 @@ fn evaluate_match(
             },
         }
     };
-    let include_modified = sort == SortMode::Modified || output_mode == GlobOutputMode::Details;
     let record = PathRecord::from_metadata(path, &root.native, &metadata, include_modified)
         .map_err(|error| TraversalFailure::from_io(path, &error))?;
-    let rendered = if output_mode == GlobOutputMode::Details {
+    let rendered = if render_details {
         format_match_details(&record).map_err(|error| TraversalFailure::from_io(path, &error))?
     } else {
         Arc::clone(&record.display)
@@ -373,10 +392,16 @@ fn evaluate_match(
 struct MatchDetails<'a> {
     path: &'a str,
     bytes: u64,
-    modified: &'a str,
+    modified: String,
 }
 
 fn format_match_details(record: &PathRecord) -> io::Result<Arc<str>> {
+    serde_json::to_string(&match_details(record)?)
+        .map(Arc::from)
+        .map_err(io::Error::other)
+}
+
+fn match_details(record: &PathRecord) -> io::Result<MatchDetails<'_>> {
     let bytes = record
         .traversal_len_hint
         .ok_or_else(|| io::Error::other("glob detail metadata is missing the file size"))?;
@@ -384,13 +409,11 @@ fn format_match_details(record: &PathRecord) -> io::Result<Arc<str>> {
         .modified
         .ok_or_else(|| io::Error::other("glob detail metadata is missing the modification time"))?;
     let modified = format_modified_utc(modified)?;
-    serde_json::to_string(&MatchDetails {
+    Ok(MatchDetails {
         path: &record.display,
         bytes,
-        modified: &modified,
+        modified,
     })
-    .map(Arc::from)
-    .map_err(|error| io::Error::other(format!("cannot serialize glob details: {error}")))
 }
 
 fn format_modified_utc(value: SystemTime) -> io::Result<String> {

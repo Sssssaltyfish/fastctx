@@ -237,6 +237,7 @@ fn read_offset_pages_reassemble_without_duplicates_or_gaps_across_a_matrix() {
             let mut actual = Vec::new();
             while offset <= total {
                 let output = text(read_file(ReadRequest {
+                    data: false,
                     file_path: Some(normalized(&path)),
                     files: None,
                     offset: Some(offset),
@@ -306,6 +307,7 @@ fn batch_read_continuation_chain_matches_independent_per_file_line_oracles() {
                 .map(|entry| entry.path.clone())
                 .collect::<Vec<_>>();
             let output = text(read_file(ReadRequest {
+                data: false,
                 file_path: None,
                 files: Some(pending),
                 offset: None,
@@ -395,6 +397,7 @@ fn grep_occurrence_pages_reassemble_without_duplicates_or_gaps_across_a_matrix()
         let mut actual = Vec::new();
         while offset < expected.len() {
             let output = text(grep_files(GrepRequest {
+                data: false,
                 pattern: "HIT".to_string(),
                 path: Some(normalized(&path)),
                 glob: None,
@@ -444,6 +447,7 @@ fn glob_offset_pages_reassemble_without_duplicates_or_gaps_across_a_matrix() {
         let mut actual = Vec::new();
         while offset < expected.len() {
             let output = text(glob_files(GlobRequest {
+                data: false,
                 pattern: fastctx::glob_filter::GlobPatterns::One("**/*.dat".to_string()),
                 path: Some(normalized(&root)),
                 filter_mode: Some(FilterMode::All),

@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 pub(crate) struct ForegroundCommand<'a> {
+    pub(crate) data: bool,
     pub(crate) bash: &'a Path,
     pub(crate) command: &'a str,
     pub(crate) cwd: &'a Path,
@@ -21,6 +22,7 @@ pub(crate) struct ForegroundCommand<'a> {
 /// Runs one command while reserving enough time for MCP response serialization.
 pub(crate) fn run(spec: ForegroundCommand<'_>, cancelled: impl Fn() -> bool) -> ToolResponse {
     let ForegroundCommand {
+        data,
         bash,
         command,
         cwd,
@@ -111,5 +113,6 @@ pub(crate) fn run(spec: ForegroundCommand<'_>, cancelled: impl Fn() -> bool) -> 
         exit_code(status),
         timed_out.then_some(timeout_ms),
         encoding,
+        data.then(|| started.elapsed().as_millis()),
     )
 }

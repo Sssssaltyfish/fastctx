@@ -65,6 +65,9 @@ pub enum OutputMode {
 /// Parameters for the grep tool.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct GrepRequest {
+    /// Code Mode only: {matches,nextOffset,skipped}. Content rows have path,line,text. Summary returns {count,files,skipped}.
+    #[serde(default)]
+    pub data: bool,
     /// The regular expression to search for (Rust regex syntax; escape literal braces like `interface\{\}`).
     pub pattern: String,
     /// File or directory to search; omit for the session working directory.
@@ -76,11 +79,11 @@ pub struct GrepRequest {
     // Published as a plain string array; see the note on GlobRequest::pattern. (2026-08-17)
     #[schemars(with = "Option<Vec<String>>")]
     pub glob: Option<GlobPatterns>,
-    /// File type filter, e.g. "js", "py", "rust" (equivalent to rg --type; more efficient than glob for standard types).
+    /// rg --type, e.g. rust.
     #[serde(rename = "type")]
     #[schemars(rename = "type")]
     pub file_type: Option<String>,
-    /// "content" = matching lines with optional context; "files_with_matches" (default) = matching paths only; "count" = per-file counts plus their total; "summary" = global totals from a full scan (ignores head_limit/offset).
+    /// Default paths. content for lines, count per file, summary for global totals.
     pub output_mode: Option<OutputMode>,
     /// Case-insensitive search (rg -i).
     pub case_insensitive: Option<bool>,
@@ -100,9 +103,9 @@ pub struct GrepRequest {
     pub head_limit: Option<usize>,
     /// Skip the first N entries before applying head_limit.
     pub offset: Option<usize>,
-    /// Single-file target only: decode that file with this WHATWG encoding label (e.g. "gbk"), same semantics as inspect_local_file's encoding. On a directory target use fallback_encoding instead.
+    /// File encoding override (WHATWG).
     pub encoding: Option<String>,
-    /// Directory target: WHATWG encoding to assume only for files auto-detection can't determine — never overrides BOM, valid UTF-8, or already-resolved files. Strict-decoded; files that also fail under it stay in the skip report.
+    /// Directory fallback for uncertain encodings.
     pub fallback_encoding: Option<String>,
 }
 
@@ -553,10 +556,19 @@ fn grep_files_with_budget_source_and_execution_unadapted(
             single_file_target: false,
             operation: Some(&operation),
         };
+        if request.data {
+            return ToolResponse::data(
+                serde_json::json!({"count":occurrence_total, "files":file_total, "skipped":skipped_files.entries.len()+skipped_files.unreachable_unlisted}),
+            );
+        }
         return format_summary(occurrence_total, file_total, &page);
     }
 
-    let budget_entry_limit = budget.saturating_mul(4).saturating_add(1).max(1);
+    let budget_entry_limit = if request.data {
+        10_000
+    } else {
+        budget.saturating_mul(4).saturating_add(1).max(1)
+    };
     let effective_head_limit = if head_limit == 0 {
         budget_entry_limit
     } else {
@@ -758,6 +770,9 @@ fn grep_files_with_budget_source_and_execution_unadapted(
         single_file_target,
         operation: Some(&operation),
     };
+    if request.data {
+        return data_page(&results, mode, &request, &page);
+    }
     if results.is_empty() {
         return if total_entries_seen == 0 {
             zero_result(mode, &page)
@@ -1913,6 +1928,91 @@ fn build_content_plan(
         }
     }
     lines
+}
+
+fn data_page(
+    results: &[FileResult],
+    mode: OutputMode,
+    request: &GrepRequest,
+    page: &PageFormat<'_>,
+) -> ToolResponse {
+    use serde_json::json;
+    let mut rows = crate::model::DataPage::new(page.offset, page.head_limit);
+    let (before, after) = requested_context(request);
+    'files: for file in results {
+        let path = file.path();
+        if mode != OutputMode::Content {
+            if !rows.push(|| {
+                Ok(if mode == OutputMode::Count {
+                    json!({"path":path,"count":file.occurrence_count()})
+                } else {
+                    json!(path)
+                })
+            }) {
+                break;
+            }
+            continue;
+        }
+        let content = file.content();
+        for &entry in &content.entries {
+            if !rows.push(|| {
+                let (line, end, occurrence) = match entry {
+                    ContentEntry::MatchingLine(n) => (n, n, None),
+                    ContentEntry::Occurrence {
+                        start_line,
+                        occurrence_index,
+                    } => {
+                        let hit = &content.occurrences[&start_line][occurrence_index];
+                        (start_line, hit.end_line, Some(hit))
+                    }
+                };
+                let lines = |first: usize, last: usize| -> io::Result<String> {
+                    let mut s = String::new();
+                    for n in first..=last {
+                        if n != first {
+                            s.push('\n');
+                        }
+                        let row = result_line(file, n)
+                            .ok_or_else(|| io::Error::other("Missing search line"))?;
+                        if row.byte_len() + s.len() > crate::model::DATA_BYTES {
+                            return Err(io::Error::other("Search line range exceeds 1 MiB"));
+                        }
+                        s.push_str(row.as_str()?);
+                    }
+                    Ok(s)
+                };
+                let text = match occurrence {
+                    Some(hit) if request.only_matching.unwrap_or(false) => {
+                        hit.matched_text()?.to_owned()
+                    }
+                    _ => lines(line, end)?,
+                };
+                let mut row = json!({"path":path,"line":line,"text":text});
+                if let Some(hit) = occurrence {
+                    if let Some(span) = hit.line_spans.first() {
+                        row["column"] = json!(span.match_char_start + 1);
+                    }
+                    if end != line {
+                        row["endLine"] = json!(end);
+                    }
+                }
+                let (start, stop) = context_range(line, end, before, after, content.total_lines);
+                if before > 0 {
+                    row["before"] = json!(lines(start, line - 1)?);
+                }
+                if after > 0 {
+                    row["after"] = json!(lines(end + 1, stop)?);
+                }
+                Ok(row)
+            }) {
+                break 'files;
+            }
+        }
+    }
+    rows.finish(
+        "matches",
+        page.skipped_files.entries.len() + page.skipped_files.unreachable_unlisted,
+    )
 }
 
 fn requested_context(request: &GrepRequest) -> (usize, usize) {

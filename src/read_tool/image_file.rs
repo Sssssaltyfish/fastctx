@@ -76,6 +76,7 @@ pub(super) fn read_image(path: &Path) -> ToolResponse {
             mime_type: mime_type.to_string(),
             detail: None,
         }],
+        data: None,
         is_error: false,
     }
 }

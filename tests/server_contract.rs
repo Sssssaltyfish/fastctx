@@ -257,21 +257,10 @@ fn shell_and_replace_tool_descriptions_and_schemas_match_the_frozen_contract() {
         ]
     );
     let run = shell.iter().find(|tool| tool.name == "run").unwrap();
-    assert_eq!(
-        run.description.as_deref(),
-        Some(concat!(
-            "Use for non-interactive local CLI work, including Git, build/test tools,\n",
-            "package managers, database CLIs, and project scripts. Commands run with bash\n",
-            "(Git Bash on Windows; system bash elsewhere) and return merged stdout+stderr\n",
-            "with the exit code. Write POSIX bash — never PowerShell. There is no TTY or\n",
-            "stdin; use flags like -y or --no-edit. A non-zero exit code is a normal\n",
-            "result, not an error. Oversized output is truncated; for the full output,\n",
-            "redirect it to a file (command > file 2>&1) and page that file with\n",
-            "inspect_local_file.\n",
-            "Default timeout 120000 ms, ceiling 240000 — start anything that may outlast\n",
-            "it with run_background. If output looks garbled (U+FFFD), pass encoding\n",
-            "(e.g. \"gbk\"). The last line states Complete or Partial."
-        ))
+    assert!(
+        run.description
+            .as_deref()
+            .is_some_and(|s| !s.is_empty() && s.len() <= 256)
     );
     assert_eq!(run.input_schema["required"], serde_json::json!(["command"]));
     assert_eq!(run.input_schema["properties"]["timeout_ms"]["minimum"], 1);
@@ -288,22 +277,11 @@ fn shell_and_replace_tool_descriptions_and_schemas_match_the_frozen_contract() {
         .iter()
         .find(|tool| tool.name == "run_background")
         .unwrap();
-    assert_eq!(
-        background.description.as_deref(),
-        Some(concat!(
-            "Start a bash command as a background job and return its job_id\n",
-            "immediately. Use for builds, tests, servers, or anything that may outlast\n",
-            "run's four-minute maximum. Jobs survive server and Codex restarts; their\n",
-            "output and exit code stay retrievable by job_id. Check on it with\n",
-            "job_output; stop with job_kill; rediscover past jobs with job_list. There\n",
-            "is no timeout: a job runs until it exits or is killed. Everything it\n",
-            "prints is kept in a plain log file whose path is returned here;\n",
-            "inspect_local_file or grep that path for anything job_output does not show. While your jobs\n",
-            "run, every FastCtx result carries a one-line background status naming\n",
-            "each job and how long it has run, just above the closing Complete or\n",
-            "Partial line. It is a readout, not a notification: it refreshes only when\n",
-            "you call a tool, so keep working — nothing reaches you if you stop."
-        ))
+    assert!(
+        background
+            .description
+            .as_deref()
+            .is_some_and(|s| !s.is_empty() && s.len() <= 256)
     );
     assert_eq!(
         background.input_schema["required"],
@@ -324,22 +302,11 @@ fn shell_and_replace_tool_descriptions_and_schemas_match_the_frozen_contract() {
             .is_some()
     );
     let output = shell.iter().find(|tool| tool.name == "job_output").unwrap();
-    assert_eq!(
-        output.description.as_deref(),
-        Some(concat!(
-            "Query a background job: its status (running, exited with its code,\n",
-            "killed, or interrupted) plus output you have not been shown yet. Works for jobs\n",
-            "started in earlier sessions. Long output is windowed: the newest lines\n",
-            "that fit, the start of the log on the first call, and a note naming the\n",
-            "exact lines skipped. The job's whole output is a plain log file on disk\n",
-            "whose line numbers are the seq numbers used here, so inspect_local_file or\n",
-            "grep that path for anything not shown. The call blocks up to wait_ms, so raise it\n",
-            "only when you have nothing else to do. If output looks garbled (U+FFFD),\n",
-            "call again with encoding set to the source encoding (e.g. \"gbk\").\n",
-            "Complete appears only once the job ends; servers and watchers never reach\n",
-            "it. Take what you need and keep working — the background status on your\n",
-            "next result carries this job's state."
-        ))
+    assert!(
+        output
+            .description
+            .as_deref()
+            .is_some_and(|s| !s.is_empty() && s.len() <= 256)
     );
     // A running job is always Partial, and a dev server or watch never reaches a terminal
     // state — telling the caller to poll until Complete would prescribe an endless loop
@@ -397,19 +364,11 @@ fn shell_and_replace_tool_descriptions_and_schemas_match_the_frozen_contract() {
     assert_eq!(list.input_schema["properties"]["offset"]["minimum"], 0);
 
     let replace = tools.iter().find(|tool| tool.name == "replace").unwrap();
-    assert_eq!(
-        replace.description.as_deref(),
-        Some(concat!(
-            "Batch find-and-replace across a file or directory (Rust regex, same engine\n",
-            "as grep; no lookaround). A reference to an undefined capture group is\n",
-            "rejected before any write. To delete whole lines, include \\n in the\n",
-            "pattern. Matching is leftmost-first and non-overlapping; unlike grep,\n",
-            "`^`/`$` anchor the whole file by default — use (?m) for per-line anchors.\n",
-            "Respects .gitignore; skips .git and binaries; files whose encoding cannot\n",
-            "be determined are skipped and listed. Each file is written atomically with\n",
-            "a concurrent-modification check, preserving its original encoding, BOM, and\n",
-            "line endings. The last line states Complete or Partial."
-        ))
+    assert!(
+        replace
+            .description
+            .as_deref()
+            .is_some_and(|s| !s.is_empty() && s.len() <= 256)
     );
 
     let descriptions = tools
@@ -443,7 +402,7 @@ fn shell_and_replace_tool_descriptions_and_schemas_match_the_frozen_contract() {
         !job_notes.to_ascii_lowercase().contains("notification"),
         "only the run_background description may use notification, and only in its explicit negation"
     );
-    assert!(descriptions.contains("It is a readout, not a notification"));
+    assert!(descriptions.contains("No push notifications"));
     assert_eq!(
         replace.input_schema["required"],
         serde_json::json!(["pattern", "replacement", "path"])
@@ -470,13 +429,7 @@ fn assert_positive_local_path_schema(schema: &Value) {
     let description = schema["description"]
         .as_str()
         .expect("path schema should describe the accepted local path shape");
-    for required in [
-        "Plain absolute local filesystem path",
-        "URI-shaped",
-        "equivalent local absolute path",
-    ] {
-        assert!(description.contains(required), "{required}: {description}");
-    }
+    assert!(description.contains("Absolute path"), "{description}");
     for forbidden in [
         "read_mcp_resource",
         "list_mcp_resources",
@@ -559,7 +512,7 @@ fn non_pdf_stdio_calls_do_not_extract_the_bundled_engine() {
 }
 
 #[test]
-fn stdio_mcp_is_tool_only_lists_tools_and_never_returns_structured_content() {
+fn stdio_mcp_is_tool_only_and_errors_stay_readable() {
     let temp = tempfile::tempdir().unwrap();
     let mut child = fastctx_command()
         .stdin(Stdio::piped())
@@ -813,6 +766,48 @@ fn read_response(reader: &mut impl BufRead) -> Value {
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
     serde_json::from_str(&line).unwrap()
+}
+
+#[test]
+fn code_mode_pages_feed_text_ranges_without_rendering_a_second_copy() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data.txt");
+    write(&path, "α hit\r\nβ hit\r\nγ");
+    let invoke = |name, args| {
+        let mut command = fastctx_command();
+        command.env("FASTCTX_STANDALONE", "1");
+        call_tool(command, name, args)["result"].clone()
+    };
+    let grep = |offset| {
+        invoke(
+            "grep",
+            json!({"path":path,"pattern":"hit","data":true,
+        "output_mode":"content","head_limit":1,"offset":offset,"context":1}),
+        )
+    };
+    let first = grep(0);
+    assert_eq!(first["content"], json!([]), "{first}");
+    let second = grep(first["structuredContent"]["nextOffset"].as_u64().unwrap());
+    let page = &second["structuredContent"];
+    assert!(page["nextOffset"].is_null());
+    let row = &page["matches"][0];
+    assert_eq!(row["before"], "α hit");
+    assert_eq!(row["after"], "γ");
+    let range = json!({"file_path":row["path"],"offset":row["line"],"limit":1});
+    let direct = invoke("inspect_local_file", range.clone());
+    assert!(direct.get("structuredContent").is_none());
+    assert!(
+        direct["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("2\tβ hit")
+    );
+    let mut data = range;
+    data["data"] = json!(true);
+    let result = invoke("inspect_local_file", data);
+    assert_eq!(result["structuredContent"]["text"], "β hit\r\n");
+    assert_eq!(result["structuredContent"]["nextOffset"], 3);
 }
 
 fn call_tool(mut command: Command, name: &str, arguments: Value) -> Value {

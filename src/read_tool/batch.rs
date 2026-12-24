@@ -81,6 +81,9 @@ pub(super) fn read_text_files(mut request: ReadRequest) -> ToolResponse {
         Ok(entries) => entries,
         Err(error) => return ToolResponse::error(error),
     };
+    if request.data {
+        return super::data::batch(request, entries);
+    }
     let budget = match tool_token_budget(READ_TOKEN_BUDGET_ENV) {
         Ok(budget) => budget,
         Err(error) => return ToolResponse::error(error),

@@ -36,7 +36,7 @@ struct AnalyzedFile {
     used_fallback: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 struct Issue {
     path: String,
     message: String,
@@ -133,10 +133,14 @@ pub(super) fn replace(
     let mut planning_failures = Vec::new();
     let mut seen_identities = BTreeMap::new();
     let mut total_matches = 0_usize;
-    let mut preview_slots = budget
-        .saturating_mul(4)
-        .saturating_add(32)
-        .clamp(1, MAX_STORED_PREVIEWS);
+    let mut preview_slots = if request.data {
+        0
+    } else {
+        budget
+            .saturating_mul(4)
+            .saturating_add(32)
+            .clamp(1, MAX_STORED_PREVIEWS)
+    };
     for candidate in candidates {
         let opened = open_candidate(
             &candidate.display,
@@ -253,6 +257,16 @@ pub(super) fn replace(
         .as_deref()
         .and_then(|value| crate::encoding::canonical_encoding_label(value).ok());
     if dry_run {
+        if request.data {
+            return data_report(
+                true,
+                total_matches,
+                analyzed.iter().map(|f| (f.path.as_str(), f.matches)),
+                &planning_failures,
+                skipped.len(),
+                unreachable.total,
+            );
+        }
         return format_dry_run(
             &analyzed,
             &skipped,
@@ -399,6 +413,18 @@ pub(super) fn replace(
             .then_with(|| left.message.as_bytes().cmp(right.message.as_bytes()))
     });
 
+    if request.data {
+        return data_report(
+            false,
+            written_replacements,
+            successes
+                .iter()
+                .map(|(path, count)| (path.as_str(), *count)),
+            &failures,
+            skipped.len(),
+            unreachable.total,
+        );
+    }
     format_apply(
         &successes,
         &skipped,
@@ -407,6 +433,39 @@ pub(super) fn replace(
         written_replacements,
         budget,
         &fallback_note(&analyzed, fallback_label),
+    )
+}
+
+fn data_report<'a>(
+    dry_run: bool,
+    count: usize,
+    rows: impl ExactSizeIterator<Item = (&'a str, usize)>,
+    failures: &[Issue],
+    skipped: usize,
+    unreachable: usize,
+) -> ToolResponse {
+    use serde_json::json;
+    let file_count = rows.len();
+    let mut left = crate::model::DATA_BYTES;
+    let mut fits = |v: &serde_json::Value| {
+        let size = v.to_string().len() + 1;
+        if size > left {
+            return false;
+        }
+        left -= size;
+        true
+    };
+    let issues: Vec<_> = failures
+        .iter()
+        .map(|v| json!(v))
+        .take_while(&mut fits)
+        .collect();
+    let files: Vec<_> = rows
+        .map(|(path, count)| json!({"path":path,"count":count}))
+        .take_while(fits)
+        .collect();
+    ToolResponse::data(
+        json!({"dryRun":dry_run,"count":count,"fileCount":file_count,"files":files,"failed":failures.len(),"failures":issues,"skipped":skipped,"unreachable":unreachable,"truncated":file_count!=files.len() || failures.len()!=issues.len()}),
     )
 }
 

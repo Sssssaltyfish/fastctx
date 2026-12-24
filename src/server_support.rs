@@ -542,8 +542,15 @@ async fn run_blocking_cancellable_with_context(
     }
 }
 
-/// Converts the protocol-independent response without ever adding structured content.
+/// Send one representation per response. Errors always use MCP text.
 pub(crate) fn into_mcp_result(response: ToolResponse) -> CallToolResult {
+    if let Some(data) = response.data {
+        // Codex prioritizes structuredContent for direct calls. Never duplicate
+        // the payload as text or send a schema that forces it on text calls.
+        let mut result = CallToolResult::success(Vec::new());
+        result.structured_content = Some(data);
+        return result;
+    }
     let content = response
         .content
         .into_iter()
@@ -614,6 +621,7 @@ mod tests {
                 mime_type: "image/png".to_string(),
                 detail: Some(ImageDetail::High),
             }],
+            data: None,
             is_error: false,
         });
         let value = serde_json::to_value(result).unwrap();
@@ -631,6 +639,7 @@ mod tests {
                     detail: Some(ImageDetail::High),
                 }))
                 .collect(),
+            data: None,
             is_error: false,
         };
         let accounted = response_accounted_tokens(&response);

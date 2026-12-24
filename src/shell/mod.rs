@@ -36,6 +36,9 @@ fn default_wait_ms() -> Option<u64> {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunRequest {
+    /// Code Mode only: {output,exitCode,timedOut,truncated,durationMs}. Merged stdout/stderr.
+    #[serde(default)]
+    pub data: bool,
     /// The bash command line to run (passed to bash).
     pub command: String,
     /// Absolute path of the working directory. Omit for the session working directory.
@@ -57,6 +60,9 @@ pub struct RunRequest {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunBackgroundRequest {
+    /// Code Mode: {jobId,log}.
+    #[serde(default)]
+    pub data: bool,
     /// The bash command line to run (passed to bash).
     pub command: String,
     /// Absolute path of the working directory. Omit for the session working directory.
@@ -74,6 +80,9 @@ pub struct RunBackgroundRequest {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JobOutputRequest {
+    /// Code Mode: {status,exitCode,lines:[{seq,text}],omittedRanges,truncated,log}.
+    #[serde(default)]
+    pub data: bool,
     /// The job id returned by run_background.
     pub job_id: String,
     /// How long this query may take, in milliseconds. It returns earlier only when the job ends.
@@ -94,6 +103,9 @@ pub struct JobOutputRequest {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JobKillRequest {
+    /// Code Mode: {status,exitCode}.
+    #[serde(default)]
+    pub data: bool,
     /// The job id returned by run_background.
     pub job_id: String,
 }
@@ -102,6 +114,9 @@ pub struct JobKillRequest {
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JobListRequest {
+    /// Code Mode: {jobs,nextOffset}.
+    #[serde(default)]
+    pub data: bool,
     /// Lifecycle subset to list: "running" (default, still-alive process trees), "finished" (retained exited and interrupted records), or "all". Omit for currently running jobs.
     #[serde(default)]
     #[schemars(default)]
@@ -190,6 +205,7 @@ impl FastShell {
         };
         foreground::run(
             foreground::ForegroundCommand {
+                data: request.data,
                 bash: &bash,
                 command: &request.command,
                 cwd: &cwd,
@@ -227,6 +243,7 @@ impl FastShell {
             Err(error) => return ToolResponse::error(error),
         };
         self.jobs.start(jobs::BackgroundLaunch {
+            data: request.data,
             bash: &bash,
             command: &request.command,
             cwd: &cwd,
@@ -267,13 +284,14 @@ impl FastShell {
             wait_ms,
             request.after_seq,
             encoding,
+            request.data,
             cancelled,
         )
     }
 
     /// Terminates a job's whole process tree, or reports its prior exit.
     pub fn job_kill(&self, request: JobKillRequest) -> ToolResponse {
-        self.jobs.kill(&request.job_id)
+        self.jobs.kill(&request.job_id, request.data)
     }
 
     /// Lists a bounded lifecycle subset across every server session.
@@ -295,6 +313,7 @@ impl FastShell {
             request.status,
             offset as u64,
             request.limit.map(|limit| limit as u64),
+            request.data,
         )
     }
 

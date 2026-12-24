@@ -4,6 +4,7 @@ use fastctx::read_tool::{ReadRequest, read_file};
 #[test]
 fn a_drive_shaped_file_uri_cannot_discard_its_remote_authority() {
     let response = read_file(ReadRequest {
+        data: false,
         file_path: Some("file://example.com/C:/secret.txt".to_string()),
         files: None,
         offset: None,

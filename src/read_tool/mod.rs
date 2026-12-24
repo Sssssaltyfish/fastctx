@@ -56,34 +56,31 @@ enum ViewMode {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReadRequest {
+    /// Code Mode only: return {path,text,encoding,totalLines,nextOffset} for text or {files} for a batch.
+    #[serde(default)]
+    pub data: bool,
     /// File to inspect; mutually exclusive with files.
     #[schemars(description = crate::model_guidance::local_path_description(
         "File to inspect; both / and \\\\ are accepted. Mutually exclusive with files."
     ))]
     pub file_path: Option<String>,
-    /// Batch form: an array of {"path", "offset"?, "limit"?, "encoding"?} objects for
-    /// 1-32 text ranges in one call. Repeat a path for distinct ranges, each with its own
-    /// offset/limit, and freely mix ranges from multiple files. Each entry behaves like its
-    /// own single-file text request; results stay in request order. Mutually exclusive with
-    /// file_path and with the top-level offset/encoding/pages/pdf_mode/view parameters.
+    /// Ordered text ranges. Only limit may accompany files besides data.
     #[schemars(length(min = 1, max = 32))]
     pub files: Option<Vec<BatchReadEntry>>,
-    /// The 1-based line number to start reading from. Use for paging through large files.
+    /// First line (1-based).
     #[schemars(range(min = 1))]
     pub offset: Option<usize>,
-    /// The number of lines to return. With files, this is the default for entries that omit
-    /// limit; an entry's own limit takes precedence. Otherwise, omit it to let the output budget
-    /// decide.
+    /// Line count or default per range.
     #[schemars(range(min = 1))]
     pub limit: Option<usize>,
-    /// Page range for PDF files, e.g. "1-5", "3", "10-20". Max 20 pages per call. Required in text mode for PDFs with more than 10 pages.
+    /// PDF range e.g. 1-5, max 20. Required for text above 10 pages.
     pub pages: Option<String>,
-    /// PDF only: "text" (default) returns the selected pages' text layer; "image" returns each selected page rendered as a PNG image.
+    /// PDF defaults to text.
     #[schemars(with = "Option<pdf::PdfMode>")]
     pub pdf_mode: Option<String>,
-    /// Text files only. Known source encoding as a WHATWG label, e.g. "gbk", "shift_jis", "big5", "euc-kr", "windows-1252", "utf-16le", plus "utf-32le"/"utf-32be". Selects how source bytes are decoded; output is always UTF-8. Omit for auto-detection; set it when you know the source encoding or the tool reports an ambiguous or undecodable encoding.
+    /// Override text detection with a WHATWG label, e.g. gbk.
     pub encoding: Option<String>,
-    /// "auto" (default) picks the channel by file type; "hex" returns a paged hex dump of the raw bytes of any file — the way to inspect binary files.
+    /// Use hex for raw bytes.
     #[schemars(with = "Option<ViewMode>")]
     pub view: Option<String>,
 }
@@ -100,11 +97,10 @@ pub struct BatchReadEntry {
     /// The 1-based line number to start reading from.
     #[schemars(range(min = 1))]
     pub offset: Option<usize>,
-    /// Maximum lines to return from this range in this call. Overrides the top-level limit when
-    /// both are present; omit it to inherit that default or let the shared budget decide.
+    /// Override line count.
     #[schemars(range(min = 1))]
     pub limit: Option<usize>,
-    /// Known source encoding for this file, using the same labels as the top-level encoding parameter.
+    /// Source encoding override.
     pub encoding: Option<String>,
 }
 
@@ -159,6 +155,15 @@ pub fn read_file(request: ReadRequest) -> ToolResponse {
         Ok(view) => view,
         Err(message) => return ToolResponse::error(message),
     };
+    if request.data
+        && (view == ViewMode::Hex
+            || pdf::is_pdf(&path, &prefix)
+            || image_file::detect_image_mime(&path, &prefix).is_some())
+    {
+        return ToolResponse::error(
+            "data=true supports text files only. Omit data for images, PDFs and hex.",
+        );
+    }
     if view == ViewMode::Hex {
         for (parameter, present) in [
             ("pdf_mode", request.pdf_mode.is_some()),
@@ -208,6 +213,9 @@ pub fn read_file(request: ReadRequest) -> ToolResponse {
         }
         return image_file::read_image(&path);
     }
+    if request.data {
+        return data::read(&path, &path_display, &request);
+    }
     let budget = match tool_token_budget(READ_TOKEN_BUDGET_ENV) {
         Ok(budget) => budget,
         Err(message) => return ToolResponse::error(message),
@@ -222,6 +230,8 @@ pub fn read_file(request: ReadRequest) -> ToolResponse {
         budget,
     )
 }
+
+mod data;
 
 fn parse_view(value: Option<&str>) -> Result<ViewMode, String> {
     match value {

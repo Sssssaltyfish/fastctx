@@ -7,6 +7,7 @@ use fastctx::read_tool::{ReadRequest, read_file};
 
 fn request(path: &std::path::Path, pages: Option<&str>, mode: Option<&str>) -> ReadRequest {
     ReadRequest {
+        data: false,
         file_path: Some(normalized(path)),
         files: None,
         offset: None,

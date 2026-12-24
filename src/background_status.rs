@@ -391,6 +391,7 @@ mod tests {
                 mime_type: "image/png".to_string(),
                 detail: Some(ImageDetail::High),
             }],
+            data: None,
             is_error: false,
         };
         let decorated = BackgroundDecorator::with_budget(status, GLOBAL_TOKEN_BUDGET_ENV, 8_500)

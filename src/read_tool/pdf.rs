@@ -313,6 +313,7 @@ fn collect_encoded_images(
     )));
     ToolResponse {
         content,
+        data: None,
         is_error: false,
     }
 }
