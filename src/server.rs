@@ -266,7 +266,7 @@ impl FastCtxServer {
 
     #[tool(
         name = "glob",
-        description = "Find files, including hidden and .git. Returns absolute paths. Copy ~fastctx~ escapes verbatim. Continue Partial with offset.",
+        description = "Find files. Respects .ignore and .gitignore; skips .git by default. Copy ~fastctx~ escapes verbatim. Continue Partial with offset.",
         annotations(
             title = "Match file paths",
             read_only_hint = true,

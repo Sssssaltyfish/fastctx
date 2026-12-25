@@ -34,10 +34,10 @@ const TOO_MANY_MATCHES_ERROR: &str =
 #[derive(Clone, Copy, Debug, Default, JsonSchema, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum FilterMode {
-    /// Respect plain `.ignore` files while keeping every other file visible.
+    /// Respect `.ignore` and `.gitignore` files, and prune `.git`.
     #[default]
     Ignore,
-    /// Disable plain `.ignore` filtering.
+    /// Include ignored files and Git internals.
     All,
 }
 
@@ -98,7 +98,7 @@ pub struct GlobRequest {
         "Directory, defaults to cwd."
     ))]
     pub path: Option<String>,
-    /// Default respects .ignore only. all disables it.
+    /// Default respects .ignore and .gitignore and skips .git. Use all for unfiltered results.
     pub filter_mode: Option<FilterMode>,
     /// Default path byte order. Modified sorts newest first.
     pub sort: Option<SortMode>,
@@ -264,26 +264,14 @@ fn collect_matches(
     if operation.check().is_err() {
         return Err("Request cancelled.".to_string());
     }
-    let mut builder = WalkBuilder::new(&root.native);
-    match filter_mode {
-        FilterMode::Ignore => {
-            builder
-                .standard_filters(false)
-                .parents(true)
-                .hidden(false)
-                .ignore(true)
-                .git_ignore(false)
-                .git_global(false)
-                .git_exclude(false)
-                .follow_links(false);
-        }
+    let builder = match filter_mode {
+        FilterMode::Ignore => crate::file_selection::project_walk(&root.native, |_| true),
         FilterMode::All => {
+            let mut builder = WalkBuilder::new(&root.native);
+            builder.standard_filters(false).follow_links(false);
             builder
-                .standard_filters(false)
-                .hidden(false)
-                .follow_links(false);
         }
-    }
+    };
     collect_walk_batched(
         builder,
         &root.native,
@@ -464,7 +452,9 @@ impl SkipReport {
     fn notes(&self, shown_details: usize, terminal: &str) -> Option<Vec<Arc<str>>> {
         let terminal = terminal_with_skips(terminal, &self.tally, shown_details)?;
         let mut notes = self.details[..shown_details].to_vec();
-        notes.push(Arc::from(terminal));
+        if !crate::ptc_display::omit_terminal(&terminal, &self.tally) {
+            notes.push(Arc::from(terminal));
+        }
         Some(notes)
     }
 }
@@ -505,7 +495,13 @@ fn format_matches(
     let maximum = limit.min(total - offset);
     let lines = matches[offset..offset + maximum]
         .iter()
-        .map(|entry| Arc::clone(&entry.rendered))
+        .map(|entry| {
+            if Arc::ptr_eq(&entry.rendered, &entry.path.display) && crate::ptc_display::enabled() {
+                Arc::from(crate::ptc_display::path(&entry.rendered))
+            } else {
+                Arc::clone(&entry.rendered)
+            }
+        })
         .collect::<Vec<_>>();
     let mut graph = match LineRenderGraph::new(
         lines,

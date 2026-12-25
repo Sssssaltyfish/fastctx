@@ -289,15 +289,15 @@ V:/repo/src/edit/locks.rs
 
 主要参数：
 
-- `filter_mode: "ignore"`（默认）：只尊重普通 `.ignore` 文件；
-- `filter_mode: "all"`：关闭普通 `.ignore` 过滤；
+- `filter_mode: "ignore"`（默认）遵循 `.ignore` 和 `.gitignore`，并跳过 `.git`。
+- `filter_mode: "all"` 包含被忽略的文件和 Git 内部文件。
 - `output_mode: "paths"`（默认）：每行返回一条绝对路径；
 - `output_mode: "details"`：每行返回一个紧凑 JSON 对象，包含路径、字节数和固定九位小数的 RFC 3339 UTC 修改时间；
 - `sort: "path"`：按稳定路径顺序排列；
 - `sort: "modified"`：按修改时间从新到旧排列；
 - `offset` / `limit`：分页读取结果。
 
-`glob` 从不读取 `.gitignore`、`.git/info/exclude` 或用户的 global Git ignore，也不会自动隐藏 `.git`。隐藏文件与 Git 内部文件都是普通候选；不需要的目录应使用 `!target/**`、`!.git/**` 这类负 pattern 明确排除。旧值 `filter_mode: "project"` 仍可反序列化并按 `"ignore"` 执行，但不再发布到工具 schema。`grep` 与 `replace` 的 Git ignore 行为保持不变。
+其他隐藏文件仍然可见。项目忽略规则在 Git 仓库外也会生效，不读取用户全局 Git 忽略规则和 `.git/info/exclude`。要查看 Git 内部文件，可将搜索根目录设为 `.git` 或使用 `filter_mode: "all"`。旧值 `filter_mode: "project"` 仍按 `"ignore"` 执行。`grep` 与 `replace` 的 Git ignore 行为保持不变。
 
 ### `replace`
 

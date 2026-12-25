@@ -1,0 +1,187 @@
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,appendFileSync,existsSync} from 'node:fs'
+import {spawn,spawnSync} from 'node:child_process'
+import {join,basename,dirname} from 'node:path'
+const variant=process.argv.find(v=>v.startsWith('--case='))?.slice(7)
+const suite=process.argv.find(v=>v.startsWith('--suite='))?.slice(8)??'ledger'
+assert.ok(['ledger','routes','trace'].includes(suite))
+const {fixture,tasks,check}=await import('./'+suite+'.mjs')
+import {pathToFileURL} from 'node:url'
+import {createInterface} from 'node:readline'
+import {randomUUID} from 'node:crypto'
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import {once} from 'node:events'
+import {zstdDecompressSync} from 'node:zlib'
+import {forward,strip,guideFor} from './wire.mjs'
+const catalog=process.argv.includes('--catalog')
+if(catalog)process.env.CPA_API_KEY='local-probe-only'
+const root=mkdtempSync(join(process.cwd(),'trial3-'+suite+'-'+variant+'-')),home=join(root,'user'),profile=join(home,'.codex'),cwd=join(root,'storefront')
+const tmp={HOME:home,USERPROFILE:home,LOCALAPPDATA:join(home,'local'),APPDATA:join(home,'roaming'),CODEX_HOME:profile,FASTCTX_TEST_BUILD_ID:randomUUID().slice(0,12),FASTCTX_TEST_RUNTIME_IDLE_MS:'1000',FASTCTX_LAZY_SHARED:'1'}
+import {proxy,prelude} from '../proxy.mjs'
+const cli=join(process.env.USERPROFILE,'.cargo','bin','openai-codex.exe').replaceAll('\\','/')
+const host=process.env.CODE_MODE_HOST
+assert.ok(existsSync(cli)&&existsSync(host),'need openai-codex and CODE_MODE_HOST')
+const pre=variant!=='none', lab=catalog?'catalog':'bench'
+assert.ok(['none','old','core','text','full'].includes(variant))
+const exe=variant==='old'?process.env.OLD_FASTCTX:process.env.PTC_FASTCTX
+if(pre)assert.ok(existsSync(exe),'missing FastCtx binary')
+if(pre&&variant!=='old')tmp.FASTCTX_PTC='1'
+tmp.FASTCTX_BASH='C:/Program Files/Git/bin/bash.exe'
+const task=tasks[0]
+console.log(basename(root),task)
+for(const dir of [profile,join(home,'.fastctx'),tmp.LOCALAPPDATA,tmp.APPDATA,cwd,join(cwd,'src'),join(cwd,'test')])mkdirSync(dir,{recursive:true})
+const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/CODEX|HAPI|CHATGPT|OPENAI|KEY|TOKEN|SECRET|AUTH|PASSWORD|BROWSER_USE|FASTCTX/i.test(k)))
+env.PATH=[process.execPath.slice(0,process.execPath.lastIndexOf('\\')),...Object.entries(env).filter(([k])=>k.toLowerCase()==='path').map(([,v])=>v)].join(';')
+delete env.Path
+function sync(command,args,overrides={}){
+ const p=spawnSync(command,args,{encoding:'utf8',cwd,env,windowsHide:true,...overrides})
+ if(p.status!==0)throw Error([p.error,p.status,p.stderr?.slice(-600),p.stdout?.slice(-350)].join(' '))
+ return p.stdout
+}
+const guide=guideFor(variant)
+const files=fixture(guide)
+for(const [name,data] of Object.entries(files)){
+ mkdirSync(dirname(join(cwd,name)),{recursive:true})
+ writeFileSync(join(cwd,name),data)
+}
+const git=(...args)=>sync('git',['-c','core.autocrlf=false',...args])
+git('init','-q');git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','Initial checkout')
+function validate(stage,orig='[]'){return JSON.parse(sync(process.execPath,['--input-type=module','-e','await ('+check.toString()+')('+stage+')',orig]))}
+const original=JSON.stringify(validate(0))
+console.log('before',validate(tasks.length,original))
+console.log('baseline',sync(process.execPath,['--test']).split('\n').filter(l=>/pass|fail/.test(l)))
+if(!process.argv.includes('--live'))process.exit(0)
+const start=Date.now()
+const log=(...args)=>{const record=[((Date.now()-start)/1000).toFixed(1),...args];appendFileSync(join(root,'events.jsonl'),JSON.stringify(record)+'\n');if(args[0]!=='item/started')console.log(JSON.stringify(record).slice(0,240))}
+log('variant',variant,suite)
+Object.assign(env,tmp,{NO_PROXY:'localhost,127.0.0.1',CODEX_CLI_PATH:cli,FASTCTX_STRUCTURED:'1'})
+let provider=readFileSync(join(process.env.USERPROFILE,'.codex','openai-codex.config.toml'),'utf8').split('[agents.')[0].replace('"xhigh"','"medium"')
+let local,summary
+const localKey=randomUUID()
+const pendingReplace=new Set()
+const endpoint=new URL(provider.match(/^base_url\s*=\s*"([^"]+)"/m)[1].replace(/\/$/,'')+'/responses')
+assert.equal(endpoint.protocol,'https:')
+assert.ok(process.env.CPA_API_KEY)
+{
+ local=http.createServer(async(req,res)=>{
+  try{
+  if(req.headers.authorization!=='Bearer '+localKey){res.writeHead(403).end();return}
+  if(req.method!=='POST'||!req.url.endsWith('/responses')){res.writeHead(404).end();return}
+  const chunks=[]
+  for await(const chunk of req)chunks.push(chunk)
+  const buf=Buffer.concat(chunks)
+  const body=JSON.parse((req.headers['content-encoding']==='zstd'?zstdDecompressSync(buf):buf).toString())
+  // Independent reviewer requests do not contain the task's tools or AGENTS declaration.
+  // Forward to the configured provider unchanged. Never substitute a local decision.
+  const mainHeader=body.input.some(x=>['developer','system'].includes(x.role)&&Array.isArray(x.content)&&x.content.some(b=>b.text?.includes('- mcp__fastctx: Local-file tools: inspect')))
+  if(!catalog&&!mainHeader&&pendingReplace.size){
+    log('auxiliary',body.model)
+    return forward(body,endpoint,process.env.CPA_API_KEY,res,(k,v)=>log('aux-'+k,v))
+  }
+  const audit=strip(body,variant)
+  log('wire',audit)
+  if(!catalog)return forward(body,endpoint,process.env.CPA_API_KEY,res,log)
+  const all=JSON.stringify(body),tools=JSON.stringify(body.tools??[])
+  console.log('catalog-context',all.match(/.{0,75}mcp__fastctx.{0,150}/)?.[0],all.match(/.{0,45}inspect_local_file.{0,85}/)?.[0])
+  summary={variant,toolsBytes:Buffer.byteLength(tools),names:[...new Set(all.match(/mcp__fastctx__\w+/g)??[])],schemaInTools:/mcp__fastctx|inspect_local_file|FASTCTX_STRUCTURED|nextOffset/.test(tools),guide:all.includes('await glob(pattern'),totalNames:(all.match(/mcp__fastctx/g)??[]).length,locations:Object.keys(body).filter(k=>/mcp__fastctx|inspect_local_file/.test(JSON.stringify(body[k])))}
+  summary.guide=all.includes('declare function glob')===pre
+  summary.legacy=(all.match(/mcp__fastctx|inspect_local_file|Local-file tools: inspect|FastCtx catalog|mcp_servers\.fastctx|FASTCTX_STRUCTURED/gi)??[])
+  summary.context=all.match(/.{0,30}Local-file tools: inspect.{0,90}/)?.[0]
+  log('catalog',summary)
+  res.writeHead(400,{'Content-Type':'application/json'}).end(JSON.stringify({error:{message:'Local catalog probe finished',type:'invalid_request_error'}}))
+  }catch(e){log('wireFailure',e.message.slice(0,140));res.writeHead(400).end('Invalid request')}
+ })
+ local.listen(0,'127.0.0.1')
+ await once(local,'listening')
+ provider=provider.split('[model_providers.cpa]')[0]+'[model_providers.cpa]\nname="local"\nbase_url="http://127.0.0.1:'+local.address().port+'/v1"\nenv_key="CPA_API_KEY"\nwire_api="responses"\nrequires_openai_auth=false\nsupports_websockets=false\n'
+}
+// Explicit MXC fails closed. prefer_mxc alone can fall back to interactive Windows setup.
+const config=provider+'\n[windows]\nsandbox = "mxc"\n'
+for (const file of ['openai-codex.config.toml','config.toml']) writeFileSync(join(profile,file),config)
+const probe=sync(cli,['-c','windows.sandbox=mxc','sandbox','--include-managed-config','--permission-profile',':workspace','--','cmd.exe','/d','/c','echo','MXC_OK'],{timeout:15000,env:{...env,CPA_API_KEY:process.env.CPA_API_KEY,USERPROFILE:process.env.USERPROFILE,HOME:process.env.USERPROFILE,LOCALAPPDATA:process.env.LOCALAPPDATA,APPDATA:process.env.APPDATA}})
+assert.equal(probe.trim(),'MXC_OK')
+log('probe','mxc')
+const source=!pre?'':variant==='old'?readFileSync(new URL('old.js',import.meta.url),'utf8'):prelude(cwd,variant)
+const bridge=pre?await proxy(host,env,cwd,log,source):null
+log('setup',cli,profile,lab)
+const params=['app-server','--listen','stdio://','--log-dir',join(root,'log'),'-c','windows.sandbox=mxc']
+if(pre)params.push('--code-mode-host',bridge.url)
+const settings={'features.code_mode_host':true,'features.code_mode.enabled':true,'features.memories':false,'model_reasoning_effort':'medium','features.code_mode.direct_only_tool_namespaces':[],['projects.'+JSON.stringify(cwd)+'.trust_level']:'trusted'}
+if(variant!=='none'){
+ Object.assign(settings,{'mcp_servers.fastctx.command':exe,'mcp_servers.fastctx.args':['serve'],'mcp_servers.fastctx.enabled_tools':['glob','grep','inspect_local_file','replace'],'mcp_servers.fastctx.omit_tools_from':['direct'],'mcp_servers.fastctx.startup_timeout_sec':30,'mcp_servers.fastctx.tools.replace.approval_mode':'prompt'})
+ for(const [k,v] of Object.entries({...tmp,FASTCTX_STRUCTURED:'1'}))settings['mcp_servers.fastctx.env.'+k]=v
+}
+for(const [k,v] of Object.entries(settings))params.push('-c',k+'='+JSON.stringify(v))
+assert.ok(process.env.CPA_API_KEY)
+const server=spawn(cli,params,{cwd,env:{...env,USERPROFILE:process.env.USERPROFILE,HOME:process.env.USERPROFILE,LOCALAPPDATA:process.env.LOCALAPPDATA,APPDATA:process.env.APPDATA,CPA_API_KEY:localKey},windowsHide:true})
+const send=m=>server.stdin.write(JSON.stringify(m)+'\n')
+let id=0,done,completed=false,threadId,turnId
+function trace(type,data){
+ appendFileSync(join(root,'calls.jsonl'),JSON.stringify({ms:Date.now()-start,type,...data})+'\n')
+}
+const pending=new Map()
+function rpc(method,params={}){return new Promise((resolve,reject)=>{pending.set(++id,{resolve,reject});send({method,params,id})})}
+server.stderr.on('data',d=>{if(/error|fastctx|code_mode|failed to/i.test(d))console.log('stderr',d.toString().slice(-260))})
+createInterface({input:server.stdout}).on('line',line=>{
+ const m=JSON.parse(line),p=m.params
+ if(m.method&&m.id!=null){log('unexpected approval',m.method);send({id:m.id,error:{code:-32601,message:'declined'}});return}
+ if(pending.has(m.id)){
+  const {resolve,reject}=pending.get(m.id);pending.delete(m.id)
+  if(m.error)reject(Error(m.error.message.slice(0,300)));else resolve(m.result);return
+ }
+ if(m.method==='turn/started'&&p.threadId===threadId)turnId=p.turn.id
+ if(m.method==='rawResponseItem/completed'&&p.threadId===threadId&&(!turnId||p.turnId===turnId)){
+  const a=p.item
+  if(['custom_tool_call','function_call'].includes(a.type))trace('call',{id:a.call_id,name:a.name,ns:a.namespace,code:a.input??a.arguments})
+  if(['custom_tool_call_output','function_call_output'].includes(a.type)){
+   const body=typeof a.output==='string'?a.output:(Array.isArray(a.output)?a.output:[]).map(b=>b.type==='input_text'?b.text:'').join('')
+   trace('output',{id:a.call_id,bytes:Buffer.byteLength(body),body:body.slice(0,20000)})
+  }
+ }
+ if(m.method==='turn/completed'&&p.threadId===threadId){completed=p.turn.status==='completed';log('turn',p.turn.status,p.turn.error?.message?.slice(0,300));done?.()}
+ if(m.method==='item/started'||m.method==='item/completed'){
+  const a=p.item
+  if(a.type==='mcpToolCall'&&a.server==='fastctx'&&a.tool==='replace'){
+   if(m.method==='item/started')pendingReplace.add(a.id)
+   else pendingReplace.delete(a.id)
+  }
+  if(a.type==='reasoning')return
+  if(m.method==='item/completed'&&a.type==='mcpToolCall')trace('mcp',{tool:a.tool,width:a.result?.structuredContent?.files?.length??a.arguments?.select?.length??a.arguments?.files?.length??a.arguments?.paths?.length??1,readable:!!a.arguments?.readable,captures:a.result?.structuredContent?.matches?.some?.(m=>!!m.groups)??false,preview:!!a.arguments?.dry_run,status:a.status,isError:!!a.result?.isError,duration:a.durationMs,jsonBytes:Buffer.byteLength(JSON.stringify(a.result?.structuredContent??null)??'')})
+  log(m.method,a.type,a.server,a.tool,a.status,a.phase,a.command||a.arguments||a.changes?.map(c=>c.path)||(a.type==='agentMessage'?a.text?.slice(0,420):undefined),a.error?.message?.slice(0,200)||a.exitCode||a.result?.content?.[0]?.text?.slice(0,170))
+ }
+ if(m.method==='thread/tokenUsage/updated')log('usage',p.tokenUsage?.total,p.tokenUsage?.last)
+ if(m.method==='error'||m.method==='warning')log(m.method,JSON.stringify(p).slice(0,260))
+})
+const timer=setTimeout(()=>{log('timeout');bridge?.close();server.kill();process.exit(1)},900000)
+server.on('exit',code=>{log('exit',code);bridge?.close();clearTimeout(timer);for(const c of pending.values())c.reject(Error('server exited'));done?.()})
+try{
+ await rpc('initialize',{clientInfo:{name:'isolated_lab',version:'1'},capabilities:{experimentalApi:true}})
+ send({method:'initialized',params:{}})
+ const effective=await rpc('config/read',{cwd,includeLayers:false})
+ assert.equal(effective.config.windows?.sandbox,'mxc','Refusing to run outside MXC')
+ log('sandbox',effective.config.windows.sandbox)
+ const tools=(await rpc('mcpServerStatus/list',{})).data.find(x=>x.name==='fastctx')
+ log('tools',Object.keys(tools?.tools||{}))
+assert.equal(Object.keys(tools?.tools||{}).length,variant==='none'?0:4)
+if(tools)assert.ok(tools.tools.grep.inputSchema.properties.readable)
+const account=await rpc('account/read',{refreshToken:false})
+log('auth',account.account?.type)
+log('loginRequired',account.requiresOpenaiAuth)
+ const t=await rpc('thread/start',{cwd,model:'openai/gpt-6.3-astra',modelProvider:'cpa',approvalPolicy:'on-request',approvalsReviewer:'auto_review',sandbox:'workspace-write',ephemeral:true,experimentalRawEvents:true})
+ log('provider',t.modelProvider);assert.equal(t.modelProvider,'cpa');assert.equal(t.sandbox.type,'workspaceWrite')
+ threadId=t.thread.id
+ log('ready',t.model,t.sandbox?.type,t.approvalPolicy,t.approvalsReviewer,t.instructionSources)
+ if(pre)assert.ok(t.instructionSources.some(s=>s.toLowerCase().includes(basename(root).toLowerCase())),'missing repository instructions')
+ if(process.argv.includes('--setup')){local.close();server.stdin.end();setTimeout(()=>server.kill(),3500).unref();await new Promise(r=>server.on('exit',r));process.exit(0)}
+for(const [i,task] of tasks.entries()){completed=false;turnId=undefined;log('stage',i+1)
+ const ended=new Promise(r=>done=r)
+ await rpc('turn/start',{threadId:t.thread.id,input:[{type:'text',text:task}],effort:'medium'})
+ await ended
+ if(catalog){assert.ok(summary);assert.ok(summary.guide);assert.deepEqual(summary.legacy,[]);break}
+ if(!completed){process.exitCode=1;break}
+
+ try{log('verification',i+1,validate(i+1,original))}catch(e){log('verificationError',e.message)}
+ try{log('tests',sync(process.execPath,['--test']).split('\n').filter(l=>/pass|fail/.test(l)))}catch(e){log('testError',e.message)}
+ log('changes',git('status','--short'),git('diff','--stat'))
+}
+}finally{local?.close();local?.closeAllConnections();server.stdin.end();setTimeout(()=>server.kill(),3500).unref()}

@@ -1,0 +1,75 @@
+import http2 from 'node:http2'
+import {spawn} from 'node:child_process'
+import {Duplex} from 'node:stream'
+import {once} from 'node:events'
+import {readFileSync} from 'node:fs'
+export function prelude(cwd, variant='full') {
+  if (!['core','text','full'].includes(variant)) throw Error('unknown PTC variant')
+  return readFileSync(new URL('./prelude.js',import.meta.url),'utf8')
+    .replace('/*ROOT*/""',()=>JSON.stringify(cwd.replaceAll('\\','/')))
+    .replace('/*VARIANT*/"full"',JSON.stringify(variant))
+}
+function varint(n) {
+  const a=[]
+  while(n>=128){a.push((n&127)|128);n>>>=7}
+  return Buffer.from([...a,n])
+}
+// Preserve the complete protobuf (including unknown fields), modifying only ExecuteRequest.source.
+export function patch(frame,log,source) {
+  const prelude=Buffer.from(source)
+  if(frame[0]!==0||frame.readUInt32BE(1)!==frame.length-5)throw Error('Expected a single uncompressed gRPC message')
+  let i=5
+  function read(){
+    let n=0
+    for(let b=0;b<70&&i<frame.length;b+=7){let x=frame[i++];n+=(x&127)*2**b;if(x<128)return n}
+    throw Error('bad varint')
+  }
+  while(i<frame.length){
+    const key=read()
+    if(key===34){
+      const start=i,len=read()
+      if(i+len>frame.length)throw Error('bad source length')
+      const buf=Buffer.concat([frame.subarray(0,start),varint(len+prelude.length+1),prelude,Buffer.from('\n'),frame.subarray(i)])
+      buf.writeUInt32BE(buf.length-5,1)
+      log('inject',len,buf.length-frame.length)
+      return buf
+    }
+    switch(key%8){
+      case 0: read(); break
+      case 1: i+=8; break
+      case 2: {const n=read(); i+=n; break}
+      case 5: i+=4; break
+      default: throw Error('unknown wire type')
+    }
+  }
+  throw Error('ExecuteRequest.source absent')
+}
+export async function proxy(host,env,cwd,log,source=prelude(cwd)){
+  const proc=spawn(host,['--listen','grpc+stdio://'],{env,cwd,windowsHide:true,stdio:['pipe','pipe','inherit']})
+  const io=Duplex.from({readable:proc.stdout,writable:proc.stdin})
+  const up=http2.connect('http://localhost',{createConnection:()=>io})
+  up.on('error',e=>log('hostError',e.message))
+  const server=http2.createServer(), clients=new Set()
+  server.on('session',s=>{clients.add(s);s.on('close',()=>clients.delete(s));s.on('error',()=>{})})
+  server.on('stream',(down,headers)=>{
+    const path=headers[':path']
+    const call=up.request(headers)
+    let trailers
+    const fail=e=>{log('proxyError',e.message);down.close(2);call.close(2)}
+    call.on('error',fail);down.on('error',()=>call.close())
+    down.on('close',()=>call.close())
+    call.on('response',h=>{if(!down.destroyed){down.respond(h,{waitForTrailers:true});call.pipe(down)}})
+    call.on('trailers',h=>trailers=h)
+    down.on('wantTrailers',()=>{if(!down.destroyed)down.sendTrailers(trailers||{})})
+    log('rpc',path)
+    if(!path.endsWith('/Execute'))return void down.pipe(call)
+    const chunks=[]
+    down.on('data',x=>chunks.push(x))
+    down.on('end',()=>{try{call.end(patch(Buffer.concat(chunks),log,source))}catch(e){fail(e)}})
+  })
+  server.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  return {url:'http://127.0.0.1:'+server.address().port, close(){
+    server.close();for(const s of clients)s.destroy();up.destroy();proc.kill()
+  }}
+}

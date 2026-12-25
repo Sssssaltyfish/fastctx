@@ -3,6 +3,8 @@
 mod batch;
 mod hex_file;
 mod image_file;
+mod selection;
+pub use selection::{ReadCursor, ReadSelection};
 #[cfg(feature = "pdf")]
 mod pdf;
 #[cfg(not(feature = "pdf"))]
@@ -69,6 +71,14 @@ pub struct ReadRequest {
     /// Shorthand for files. Pass 1–32 path strings from glob.files or grep.matches.
     #[schemars(length(min = 1, max = 32))]
     pub paths: Option<Vec<String>>,
+    /// Text selection. Strings accept globs, objects identify exact paths or grep hits.
+    pub select: Option<Vec<ReadSelection>>,
+    /// Lines preceding each selected grep hit.
+    pub before: Option<usize>,
+    /// Lines following each selected grep hit.
+    pub after: Option<usize>,
+    /// Continue the same selection from nextCursor.
+    pub cursor: Option<ReadCursor>,
     /// First line (1-based).
     #[schemars(range(min = 1))]
     pub offset: Option<usize>,
@@ -108,6 +118,12 @@ pub struct BatchReadEntry {
 
 /// Reads text, images, PDFs, or raw bytes and surfaces every expected failure explicitly.
 pub fn read_file(mut request: ReadRequest) -> ToolResponse {
+    if let Some(select) = request.select.take() {
+        return selection::read(request, select);
+    }
+    if request.before.is_some() || request.after.is_some() || request.cursor.is_some() {
+        return ToolResponse::error("before, after and cursor require select.");
+    }
     if let Some(paths) = request.paths.take() {
         if request.files.is_some() || request.file_path.is_some() {
             return ToolResponse::error("Use paths instead of file_path or files.");

@@ -1,0 +1,101 @@
+// Run in the experiment output directory. Log names map runs to balanced blocks.
+import {readFileSync,readdirSync,existsSync,writeFileSync} from 'node:fs'
+import assert from 'node:assert/strict'
+import {guideFor} from './wire.mjs'
+const read=f=>readFileSync(f,'utf8')
+const rows=f=>existsSync(f)?read(f).trim().split('\n').filter(Boolean).map(s=>JSON.parse(s)):[]
+const progress=process.argv.includes('--progress')
+const variants=['none','old','core','text','full']
+const expected={trace:[4],ledger:[38,49],routes:[50,72]}
+const all=[],failed=[]
+const count=(a,k)=>a.reduce((n,r)=>n+r[k],0)
+for(const log of readdirSync('.')){
+  const tag=log.match(/^ptc3-([a-z0-9]+)-(trace|routes|ledger)-(none|old|core|text|full)\.log$/)
+  if(!tag)continue
+  const [,block,suite,variant]=tag
+  const folder=read(log).split(/\s/)[0]
+  if(!folder&&progress)continue
+  assert.ok(folder.startsWith('trial3-'+suite+'-'+variant+'-')&&!folder.includes('/')&&!folder.includes('\\'))
+  const events=rows(folder+'/events.jsonl'),cs=rows(folder+'/calls.jsonl')
+  const by=k=>events.filter(e=>e[1]===k)
+  const u=by('usage'),v=by('verification').map(e=>e[3])
+  const {inputTokens:I=0,cachedInputTokens:C=0,cacheWriteInputTokens:W=0,outputTokens:O=0}=u.at(-1)?.[2]??{}
+  const usd=Number(((8*(I-C-W)+10*W+0.4*C+40*O)/1e6).toFixed(7))
+  const turns=by('turn'),last=events.at(-1)
+  const finished=turns.length===expected[suite].length && turns.every(t=>t[2]==='completed') && by('exit').at(-1)?.[2]===0
+  if(!finished){
+    if(progress||by('exit').length)console.log(block,suite,variant,'incomplete',last?.[1],by('upstream').at(-1)?.[2],u.length,by('backoff').length,usd)
+    if(!progress)assert.ok(by('exit').length,'pending '+log)
+    failed.push({block,suite,variant,usd,requests:u.length,http:by('upstream').at(-1)?.[2]??0})
+    continue
+  }
+  assert.equal(read(folder+'/storefront/AGENTS.md'),guideFor(variant))
+  assert.equal(by('sandbox')[0][2],'mxc')
+  assert.equal(by('probe')[0][2],'mxc')
+  assert.equal(by('ready')[0][3],'workspaceWrite')
+  assert.equal(by('ready')[0][2],'openai/gpt-6.3-astra')
+  assert.ok(by('setup')[0][2].endsWith('/openai-codex.exe'))
+  assert.equal(by('setup')[0][4],'bench')
+  const sd=folder+'/user/.codex/.sandbox/'
+  const sandbox=readdirSync(sd).filter(x=>x.endsWith('.log')).map(x=>read(sd+x)).join('\n')
+  assert.match(sandbox,/MXC/i)
+  assert.match(sandbox,/Exited\(0\)/)
+  assert.doesNotMatch(sandbox,/setup required|elevated/i)
+  const wire=by('wire')
+  assert.equal(by('wireFailure').length,0)
+  assert.equal(by('upstream').filter(e=>e[2]===200).length,u.length,folder)
+  assert.ok(wire.length&&wire.every(e=>e[2].variant===variant&&e[2].legacy===0))
+  for(const k of ['inputTokens','cachedInputTokens','cacheWriteInputTokens','outputTokens'])
+    assert.equal(u.reduce((s,e)=>s+e[3][k],0),u.at(-1)[2][k],folder+' '+k)
+  assert.ok(u.every(e=>e[3].inputTokens>=e[3].cachedInputTokens+e[3].cacheWriteInputTokens))
+  const ok=by('tests').length===expected[suite].length&&by('tests').every(e=>e[2].some(l=>/fail 0$/.test(l)))
+  const passed=ok&&v.length===expected[suite].length&&v.every((x,i)=>x.pass===expected[suite][i]&&!x.bad.length)
+  const m=cs.filter(x=>x.type==='mcp'),c=cs.filter(x=>x.type==='call'),o=cs.filter(x=>x.type==='output')
+  const exec=c.filter(x=>x.name==='exec')
+  assert.deepEqual(c.map(x=>x.id).sort(),o.map(x=>x.id).sort())
+  // The independent review agent can share this Host. Match every main call
+  // to its source byte length, leaving reviewer executions out of the count.
+  const injected=by('inject').map(e=>e[2])
+  if(variant==='none')assert.equal(injected.length,0)
+  else for(const call of exec){
+    const index=injected.indexOf(Buffer.byteLength(call.code))
+    assert.ok(index>=0,'missing injection '+folder)
+    injected.splice(index,1)
+  }
+  if(injected.length)assert.ok(by('auxiliary').length,'unattributed extra injections '+folder)
+  const operations=by('item/completed').filter(e=>e[2]==='mcpToolCall')
+  const selects=operations.flatMap(e=>e[7]?.select??[])
+  const calls=pattern=>exec.filter(x=>pattern.test(x.code)).length
+  const row={block,suite,variant,passed,checks:v.map(x=>x.pass).join('/'),first:u[0][3].inputTokens,miss:I-C,cached:C,write:W,output:O,usd,requests:u.length,exec:exec.length,toolKiB:+(count(o,'bytes')/1024).toFixed(2),mcp:m.length,
+    displays:operations.filter(e=>e[7]?.readable).length,
+    patterns:selects.filter(s=>typeof s==='string'&&/[?*[{]/.test(s)).length,
+    hitReads:selects.filter(s=>typeof s==='object'&&s.line).length,
+    groupedResults:m.filter(x=>x.captures).length,
+    groupsUsed:calls(/\.groups\b/),
+    runExec:calls(/(?<![\w.])run(?:_text)?\s*\(/),
+    shell:by('item/completed').filter(e=>e[2]==='commandExecution').length,
+    scriptErrors:o.filter(x=>x.body.startsWith('Script failed')).length,
+    mcpErrors:m.filter(x=>x.status!=='completed'||x.isError).length,
+    grep:operations.filter(e=>e[4]==='grep').length,replace:operations.filter(e=>e[4]==='replace').length,
+    review:by('auxiliary').length,backoffs:by('backoff').length,seconds:+turns.at(-1)[0],peak:Math.max(...u.map(e=>e[3].inputTokens))}
+  all.push(row)
+  console.log(block,suite,variant,passed?'ok':'FAIL',row.checks,row.usd,row.requests,row.displays,row.patterns,row.runExec,row.scriptErrors)
+}
+if(progress)process.exit()
+for(const suite of Object.keys(expected)){
+  const runs=all.filter(r=>r.suite===suite)
+  const sizes=variants.map(v=>runs.filter(r=>r.variant===v).length)
+  assert.ok(sizes[0]&&sizes.every(n=>n===sizes[0]),suite+' incomplete pairing')
+}
+const csv=rows=>[Object.keys(rows[0]),...rows.map(r=>Object.values(r))].map(r=>r.join(',')).join('\n')+'\n'
+writeFileSync('ptc3-results.csv',csv(all))
+if(failed.length)writeFileSync('ptc3-incomplete.csv',csv(failed))
+const summary=[]
+for(const suite of ['all',...Object.keys(expected)])for(const variant of variants){
+  const a=all.filter(r=>r.variant===variant&&(suite==='all'||r.suite===suite))
+  const row={suite,variant,n:a.length,passed:a.filter(x=>x.passed).length}
+  for(const key of ['first','miss','cached','output','requests','toolKiB','usd','seconds','mcp','scriptErrors','mcpErrors'])row[key]=+(count(a,key)/a.length).toFixed(6)
+  summary.push(row)
+}
+writeFileSync('ptc3-summary.csv',csv(summary))
+console.log('completed',all.length,'turns',all.reduce((n,r)=>n+expected[r.suite].length,0),'requests',count(all,'requests'),'USD',count(all,'usd'),'incomplete USD',count(failed,'usd'))

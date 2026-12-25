@@ -2,8 +2,8 @@
 
 use crate::operation::{WorkCheckpoint, WorkStop};
 use crate::search_text::{RangeText, SearchText};
-use grep_matcher::{Match, Matcher};
-use grep_regex::RegexMatcher;
+use grep_matcher::{Captures, Match, Matcher};
+use grep_regex::{RegexCaptures, RegexMatcher};
 use grep_searcher::{Searcher, Sink, SinkContext, SinkContextKind, SinkError, SinkMatch};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
@@ -21,6 +21,7 @@ pub(crate) struct ContentSpec {
     pub(crate) skip_entries: usize,
     pub(crate) max_selected_entries: Option<usize>,
     pub(crate) capture_match_text: bool,
+    pub(crate) capture_groups: bool,
     pub(crate) before_context: usize,
     pub(crate) after_context: usize,
     pub(crate) capture_heap_limit_bytes: usize,
@@ -163,6 +164,8 @@ impl CapturedLine {
 #[derive(Clone, Debug)]
 pub(crate) struct Occurrence {
     matched_text: Option<TextRange>,
+    // Relative to matched_text. Keep nested captures as ranges, not copies.
+    pub(crate) groups: Box<[Option<Range<usize>>]>,
     pub(crate) start_line: usize,
     pub(crate) end_line: usize,
     pub(crate) line_spans: Vec<LineMatchSpan>,
@@ -446,6 +449,7 @@ enum ContentMode {
 
 struct ContentSink<'a> {
     control: SinkControl<'a>,
+    captures: Option<RegexCaptures>,
     backing: Arc<SearchText>,
     mode: ContentMode,
     spec: ContentSpec,
@@ -474,6 +478,8 @@ impl<'a> ContentSink<'a> {
     ) -> Self {
         Self {
             control: SinkControl::new(matcher, operation),
+            captures: (spec.capture_groups && matcher.capture_count() > 1)
+                .then(|| matcher.new_captures().expect("RegexMatcher is infallible")),
             backing,
             mode,
             spec,
@@ -619,7 +625,8 @@ impl<'a> ContentSink<'a> {
                 .len()
                 .saturating_mul(std::mem::size_of::<LineMatchSpan>()),
         );
-        let text_bytes = if self.spec.capture_match_text {
+        let keep_text = self.spec.capture_match_text || !pending.groups.is_empty();
+        let text_bytes = if keep_text {
             usize::try_from(
                 pending
                     .match_range
@@ -640,10 +647,9 @@ impl<'a> ContentSink<'a> {
         let occurrences = self.occurrences.entry(pending.start_line).or_default();
         let occurrence_index = occurrences.len();
         occurrences.push(Occurrence {
-            matched_text: self
-                .spec
-                .capture_match_text
+            matched_text: keep_text
                 .then(|| TextRange::new(Arc::clone(&self.backing), pending.match_range)),
+            groups: pending.groups,
             start_line: pending.start_line,
             end_line: pending.end_line,
             line_spans: pending.line_spans,
@@ -710,7 +716,8 @@ impl Sink for ContentSink<'_> {
         let mut pending = Vec::new();
         let mode = self.mode;
         let matcher = self.control.matcher;
-        let iter = matcher.try_find_iter(bytes, |found| {
+        let mut captures = self.captures.take();
+        let mut visit = |found: Match, caps: Option<&RegexCaptures>| {
             if is_synthetic_trailing_empty(bytes, found) {
                 return Ok(true);
             }
@@ -748,8 +755,29 @@ impl Sink for ContentSink<'_> {
                 let start_line = first_line_number.saturating_add(start_index);
                 let end_line = first_line_number.saturating_add(end_index);
                 selected_lines.insert(start_line, end_line);
+                // A line row describes its first match. Occurrence rows each have
+                // their own captures, even when several start on the same line.
+                let groups = if let Some(caps) = caps
+                    && (mode == ContentMode::Occurrence || pending.is_empty())
+                {
+                    let cost = (caps.len() - 1)
+                        .saturating_mul(std::mem::size_of::<Option<Range<usize>>>());
+                    if !self.reserve(cost) {
+                        return Err(GrepSinkError::CaptureOverflow);
+                    }
+                    self.stored_bytes += cost;
+                    (1..caps.len())
+                        .map(|n| {
+                            caps.get(n)
+                                .map(|m| (m.start() - found.start())..(m.end() - found.start()))
+                        })
+                        .collect()
+                } else {
+                    Box::default()
+                };
                 pending.push(PendingOccurrence {
                     match_range: absolute_range(absolute_start, found.start()..found.end())?,
+                    groups,
                     start_line,
                     end_line,
                     line_spans: layout.line_spans(found, start_index, end_index),
@@ -759,7 +787,12 @@ impl Sink for ContentSink<'_> {
                 ContentMode::Line => selected,
                 ContentMode::Occurrence => !self.limit_reached(),
             })
-        });
+        };
+        let iter = match &mut captures {
+            Some(caps) => matcher.try_captures_iter(bytes, caps, |c| visit(c.as_match(), Some(c))),
+            None => matcher.try_find_iter(bytes, |m| visit(m, None)),
+        };
+        self.captures = captures;
         match iter {
             Err(error) => return Err(impossible_matcher_error(error)),
             Ok(Err(error)) => return Err(error),
@@ -1127,6 +1160,7 @@ impl LineIntervals {
 
 struct PendingOccurrence {
     match_range: Range<u64>,
+    groups: Box<[Option<Range<usize>>]>,
     start_line: usize,
     end_line: usize,
     line_spans: Vec<LineMatchSpan>,

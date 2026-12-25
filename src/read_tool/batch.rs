@@ -27,12 +27,12 @@ struct ContinuationEntry {
     encoding: Option<String>,
 }
 
-struct PreparedEntry {
-    path: String,
-    outcome: PreparedOutcome,
+pub(super) struct PreparedEntry {
+    pub(super) path: String,
+    pub(super) outcome: PreparedOutcome,
 }
 
-enum PreparedOutcome {
+pub(super) enum PreparedOutcome {
     Content(text_file::BatchTextContent),
     Message(String),
 }
@@ -186,7 +186,7 @@ fn pack_entries(entries: Vec<BatchReadEntry>, budget: TokenBudget) -> ToolRespon
     ToolResponse::text(render_response(&segments, &progress, total))
 }
 
-fn prepare_entry(entry: &BatchReadEntry, collection_budget: usize) -> PreparedEntry {
+pub(super) fn prepare_entry(entry: &BatchReadEntry, collection_budget: usize) -> PreparedEntry {
     let parsed = parse_input_path(&entry.path);
     let input_display = display_path(&parsed);
     if !parsed.is_absolute() {
@@ -339,9 +339,20 @@ fn progress_after(
     })
 }
 
-fn content_segment(path: &str, content: &text_file::BatchTextContent, shown: usize) -> String {
+pub(super) fn content_segment(
+    path: &str,
+    content: &text_file::BatchTextContent,
+    shown: usize,
+) -> String {
     let last = content.first.saturating_add(shown.saturating_sub(1));
-    let header = if content.total_is_known {
+    let header = if crate::ptc_display::enabled() {
+        let name = crate::ptc_display::path(path);
+        if content.total_is_known && (content.first != 1 || last != content.total_lines) {
+            format!("{name} [{}-{last}/{}]", content.first, content.total_lines)
+        } else {
+            name.to_owned()
+        }
+    } else if content.total_is_known {
         format!(
             "=== {path} (lines {}-{last} of {}) ===",
             content.first, content.total_lines
@@ -375,6 +386,10 @@ fn render_response(
     progress: &[Option<ContinuationEntry>],
     total: usize,
 ) -> String {
+    if crate::ptc_display::enabled() && progress.iter().all(Option::is_none) && !segments.is_empty()
+    {
+        return segments.join("\n\n");
+    }
     let terminal = batch_terminal(progress, total);
     if segments.is_empty() {
         terminal
@@ -394,7 +409,7 @@ fn batch_terminal(progress: &[Option<ContinuationEntry>], total: usize) -> Strin
     format!("(Partial: {processed} of {total} entries processed. Continue with files={json}.)")
 }
 
-fn budget_too_small(budget: TokenBudget) -> ToolResponse {
+pub(super) fn budget_too_small(budget: TokenBudget) -> ToolResponse {
     ToolResponse::error(format!(
         "{}={} is too small to return the required continuation note. Increase it and retry.",
         budget.variable, budget.value

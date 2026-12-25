@@ -293,15 +293,15 @@ A directory the walk cannot enter — denied permissions, a locked file, a symli
 
 Main parameters:
 
-- `filter_mode: "ignore"` (default): respect plain `.ignore` files only;
-- `filter_mode: "all"`: disable plain `.ignore` filtering;
+- `filter_mode: "ignore"` (default) respects `.ignore` and `.gitignore` and skips `.git` entries.
+- `filter_mode: "all"` includes ignored files and Git internals.
 - `output_mode: "paths"` (default): return one absolute path per line;
 - `output_mode: "details"`: return one compact JSON object per line with path, byte size, and a fixed nine-digit RFC 3339 UTC modification time;
 - `sort: "path"`: use a stable path order;
 - `sort: "modified"`: order files from newest to oldest;
 - `offset` / `limit`: page through the result set.
 
-`glob` never reads `.gitignore`, `.git/info/exclude`, or the user's global Git ignore, and it never hides `.git` automatically. Hidden and Git-internal files remain ordinary candidates; exclude unwanted trees explicitly with a negative pattern such as `!target/**` or `!.git/**`. The legacy value `filter_mode: "project"` is still accepted and behaves as `"ignore"`, but is no longer published in the tool schema. `grep` and `replace` keep their existing Git-ignore behavior.
+Other hidden files remain visible. Project filters also work outside a Git checkout and do not consult global Git ignores or `.git/info/exclude`. To inspect Git internals, set the search root to `.git` or use `filter_mode: "all"`. The legacy value `filter_mode: "project"` still behaves as `"ignore"`. `grep` and `replace` retain their existing Git-ignore behavior.
 
 `grep` and `glob` render filename components that are unsafe to place directly in a line as reversible `~fastctx~b...~` or `~fastctx~w...~` escapes. Copy the whole component exactly into a later grep/glob call; do not decode or edit it.
 

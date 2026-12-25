@@ -1,0 +1,78 @@
+// Exercise the real MCP server from a fresh JS context with the same bindings as Code Mode.
+import {spawn} from 'node:child_process'
+import {createInterface} from 'node:readline'
+import {once} from 'node:events'
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs'
+import {join,resolve} from 'node:path'
+import {runInNewContext} from 'node:vm'
+import assert from 'node:assert/strict'
+import {prelude} from '../proxy.mjs'
+
+const root=mkdtempSync(resolve('verify-ptc-')), cwd=join(root,'project')
+mkdirSync(cwd)
+for(const d of ['.git','build','src'])mkdirSync(join(cwd,d))
+for(const [p,s] of Object.entries({
+  '.gitignore':'build/\n','.git/internal':'ignore\n','build/out.ts':'unused',
+  'src/a.ts':'// header\r\nkey: abc-1\r\nkey: xyz\r\n// tail\r\n',
+  'src/b.ts':'other\n','src/[id].ts':'route\n','src/i.ts':'plain\n',
+  'large.txt':'word 123\n'.repeat(130000)
+}))writeFileSync(join(cwd,p),s)
+const exe=resolve(process.env.PTC_FASTCTX)
+const child=spawn(exe,['serve'],{cwd,windowsHide:true,env:{...process.env,HOME:root,USERPROFILE:root,
+  FASTCTX_STANDALONE:'1',FASTCTX_PTC:'1',FASTCTX_STRUCTURED:'1',FASTCTX_READ_TOKEN_BUDGET:'220'}})
+const pending=new Map()
+child.stderr.on('data',d=>process.stderr.write(d))
+createInterface({input:child.stdout}).on('line',line=>{
+  const m=JSON.parse(line)
+  const cb=pending.get(m.id)
+  if (cb) { pending.delete(m.id); cb(m) }
+})
+const send=m=>child.stdin.write(JSON.stringify({jsonrpc:'2.0',...m})+'\n')
+let id=0
+function rpc(method,params){
+  return new Promise((ok,fail)=>{
+    pending.set(++id,m=>m.error?fail(Error(JSON.stringify(m.error))):ok(m.result))
+    send({id,method,params})
+  })
+}
+const timer=setTimeout(()=>child.kill(),45000)
+try{
+  await rpc('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'ptc-verify',version:'1'}})
+  send({method:'notifications/initialized'})
+  const tools={}
+  for(const name of ['glob','grep','inspect_local_file','replace'])
+    tools['mcp__fastctx__'+name]=args=>rpc('tools/call',{name,arguments:args})
+  const emitted=[]
+  const g={tools,ALL_TOOLS:Object.keys(tools).map(name=>({name})),text:s=>emitted.push(s)}
+  runInNewContext(prelude(cwd),g)
+  assert.equal(g.ALL_TOOLS.length,0)
+  assert.equal(Object.keys(g.tools).length,0)
+  const paths=await g.glob('src/**/*.ts',{limit:2,offset:1})
+  assert.equal(paths.length,2)
+  assert.ok(!(await g.glob()).some(p=>/^(?:build|\.git)\//.test(p)))
+  assert.ok((await g.glob('**/*',{ignore:false})).includes('.git/internal'))
+  assert.equal((await g.read(['src/{a,b}.ts','src/a.ts'])).length,2)
+  assert.equal((await g.read((await g.glob('src/*.ts')).filter(p=>p.includes('[id]'))))[0].text,'route\n')
+  const hits=await g.grep('key: ([a-z]+)(?:-(\\d+))?',{path:'src'})
+  assert.equal(JSON.stringify(hits.map(h=>h.groups)),'[["abc","1"],["xyz",null]]')
+  const rows=await g.read(hits,{before:1,after:1})
+  assert.equal(rows.length,1)
+  assert.equal(rows[0].text,readFileSync(join(cwd,'src/a.ts'),'utf8'))
+  const [large]=await g.read('large.txt')
+  assert.equal(large.text,readFileSync(join(cwd,'large.txt'),'utf8'))
+  await g.read_text('large.txt')
+  const cursor=JSON.parse(emitted.pop().match(/cursor:(\{[^}]+\})/)[1])
+  await g.read_text('large.txt',{cursor})
+  assert.ok(emitted.pop().includes(cursor.line+'\tword 123'))
+  const targets=await g.grep('key:',{mode:'files',path:'src'})
+  const r=await g.replace(targets,[{pattern:'key:',replacement:'tag:'}],{dryRun:true})
+  assert.equal(r.count,2)
+  await g.replace_text(targets,'key:','tag:',{dryRun:true})
+  assert.ok(emitted.pop().includes('2'))
+  assert.equal((await g.read(targets))[0].text,rows[0].text)
+  console.log('PTC integration passed',root)
+}finally{
+  child.stdin.end()
+  if(child.exitCode==null)await once(child,'exit')
+  clearTimeout(timer)
+}

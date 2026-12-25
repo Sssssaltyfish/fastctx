@@ -65,7 +65,7 @@ pub enum OutputMode {
 /// Parameters for the grep tool.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct GrepRequest {
-    #[schemars(description = crate::model_guidance::data_description("{matches,nextOffset,skipped}. Matches default to path strings with / separators. Set output_mode='content' for {path,line,text} rows. Summary {count,files,skipped}."))]
+    #[schemars(description = crate::model_guidance::data_description("{matches,nextOffset,skipped}. Matches default to paths. Content rows {path,line,text,groups?} include regex captures 1..N (null if unmatched) for the first hit per line, or each hit with only_matching or multiline. Summary {count,files,skipped}."))]
     #[serde(default)]
     pub data: bool,
     /// Regex. Escape literal braces, e.g. `interface\{\}`.
@@ -601,6 +601,7 @@ fn grep_files_with_budget_source_and_execution_unadapted(
                 skip_entries: 0,
                 max_selected_entries: Some(offset.saturating_add(probe_entry_limit)),
                 capture_match_text: only_matching,
+                capture_groups: request.data,
                 before_context,
                 after_context,
                 capture_heap_limit_bytes,
@@ -1206,7 +1207,9 @@ impl GrepNoteUnits {
         if let Some(fallback) = &self.fallback {
             tail.push(Arc::clone(fallback));
         }
-        tail.push(terminal);
+        if !crate::ptc_display::omit_terminal(&terminal, &self.tally) {
+            tail.push(terminal);
+        }
         tail
     }
 
@@ -1222,7 +1225,9 @@ impl GrepNoteUnits {
         if let Some(fallback) = &self.fallback {
             notes.push(Arc::clone(fallback));
         }
-        notes.push(terminal);
+        if !crate::ptc_display::omit_terminal(&terminal, &self.tally) {
+            notes.push(terminal);
+        }
         notes
     }
 
@@ -1429,7 +1434,7 @@ fn format_files_mode(results: &[FileResult], page: &PageFormat<'_>) -> ToolRespo
     };
     let lines = results[..initial]
         .iter()
-        .map(|result| Arc::<str>::from(result.path()))
+        .map(|result| Arc::<str>::from(crate::ptc_display::path(result.path())))
         .collect::<Vec<_>>();
     let mut graph = match LineRenderGraph::new(lines, page.work()) {
         Ok(graph) => graph,
@@ -1468,7 +1473,7 @@ fn format_count_mode(results: &[FileResult], page: &PageFormat<'_>) -> ToolRespo
         occurrence_prefix.push(next);
         lines.push(Arc::<str>::from(format!(
             "{}:{}",
-            result.path(),
+            crate::ptc_display::path(result.path()),
             result.occurrence_count()
         )));
     }
@@ -1719,7 +1724,7 @@ impl ContentRenderCache {
         if let Some(line) = self.headers.get(&file_index) {
             return Arc::clone(line);
         }
-        let line = Arc::<str>::from(result.path());
+        let line = Arc::<str>::from(crate::ptc_display::path(result.path()));
         self.headers.insert(file_index, Arc::clone(&line));
         line
     }
@@ -1998,6 +2003,33 @@ fn append_data_file(
             };
             let mut row = json!({"path":path,"line":line});
             row["text"] = Value::String(text);
+            let first = occurrence.or_else(|| content.occurrences.get(&line)?.first());
+            if let Some(hit) = first.filter(|hit| !hit.groups.is_empty()) {
+                let matched = hit.matched_text()?;
+                // Nested groups can duplicate an arbitrarily large span. Bound
+                // expansion before allocating strings, then let DataPage account
+                // for the escaped size of the complete row.
+                let mut available = crate::model::DATA_BYTES;
+                let mut groups = Vec::new();
+                for range in &hit.groups {
+                    let value = if let Some(range) = range {
+                        available = available
+                            .checked_sub(range.len())
+                            .ok_or_else(DataPage::oversized_row)?;
+                        let capture = matched.get(range.clone()).ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "Regex capture splits a UTF-8 character",
+                            )
+                        })?;
+                        Value::String(capture.to_owned())
+                    } else {
+                        Value::Null
+                    };
+                    groups.push(value);
+                }
+                row["groups"] = Value::Array(groups);
+            }
             if let Some(hit) = occurrence {
                 if let Some(span) = hit.line_spans.first() {
                     row["column"] = json!(span.match_char_start + 1);

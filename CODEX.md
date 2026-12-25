@@ -1,5 +1,9 @@
 # FastCtx for Codex
 
+For the experimental Code Mode globals and isolated comparison runner, see
+[PTC bindings](codex/ptc/README.md). They use the file server with a separate
+host prelude. The configuration below describes ordinary MCP use.
+
 Use the Codex profile's default structured response for computation and
 `readable: true` for display. The same
 tools support both formats, including on Code Mode-only models. No Codex patch

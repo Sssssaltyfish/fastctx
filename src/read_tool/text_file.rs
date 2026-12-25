@@ -333,7 +333,7 @@ fn read_notes(
                     last + 1
                 ));
             }
-        } else {
+        } else if !crate::ptc_display::enabled() {
             notes.push(format!(
                 "(Complete: reached end of file; {span} of {total} shown.)"
             ));
