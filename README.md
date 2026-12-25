@@ -15,7 +15,7 @@ Each `fastctx serve` process is a thin stdio proxy. Proxies for the same user an
 
 The Codex profile uses `FASTCTX_LAZY_SHARED=1` so temporary discovery clients list tools locally. The first tool call normally connects to the shared engine. Its idle timer allows ten minutes after the last host, connection, request and job have gone. On Windows, closing the process tree that launched the engine can end it earlier. The proxy reports interrupted calls and tries to reconnect without repeating commands. See [startup and upgrades](CODEX.md#startup-and-upgrades) for independent hosting.
 
-For reading, omit `data`. For Code Mode pipelines, set `data: true` and consume `structuredContent` inside the script. Foreground commands in this mode return separate `stdout` and `stderr`. [Examples and result fields](CODEX.md#code-mode-examples).
+The Codex profile sets `FASTCTX_STRUCTURED=1`. Check `isError` and use `structuredContent` in Code Mode. Request `readable: true` for display. Other MCP profiles keep text by default. [Examples and result fields](CODEX.md#code-mode-examples).
 
 ### Upstream installation
 
@@ -331,7 +331,7 @@ Each file is checked again before commit. Writes use atomic replacement in the s
 
 ### `run`
 
-`run` executes a Bash command in the foreground using Git Bash on Windows or the system Bash on macOS and Linux. The default text response merges stdout and stderr and includes the exit code. Use `data: true` for separate streams.
+`run` executes a Bash command in the foreground using Git Bash on Windows or the system Bash on macOS and Linux. Text responses merge stdout and stderr and include the exit code. Structured responses keep the streams separate.
 
 ```json
 {

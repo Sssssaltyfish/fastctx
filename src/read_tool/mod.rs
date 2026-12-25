@@ -63,7 +63,7 @@ pub struct ReadRequest {
         "Single file instead of files."
     ))]
     pub file_path: Option<String>,
-    /// 1–32 ordered text ranges across one or more files. Only limit and data may accompany files.
+    /// 1–32 ordered text ranges. Only limit and the response format may accompany files.
     #[schemars(length(min = 1, max = 32))]
     pub files: Option<Vec<BatchReadEntry>>,
     /// Shorthand for files. Pass 1–32 path strings from glob.files or grep.matches.
@@ -181,15 +181,6 @@ pub fn read_file(mut request: ReadRequest) -> ToolResponse {
         Ok(view) => view,
         Err(message) => return ToolResponse::error(message),
     };
-    if request.data
-        && (view == ViewMode::Hex
-            || pdf::is_pdf(&path, &prefix)
-            || image_file::detect_image_mime(&path, &prefix).is_some())
-    {
-        return ToolResponse::error(
-            "data=true supports text files only. Omit data for images, PDFs and hex.",
-        );
-    }
     if view == ViewMode::Hex {
         for (parameter, present) in [
             ("pdf_mode", request.pdf_mode.is_some()),

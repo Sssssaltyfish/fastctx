@@ -1177,6 +1177,7 @@ fn preview_apply(
                     PreviewDetail::kept("[mcp_servers.fastctx] startup_timeout_sec = 120"),
                     PreviewDetail::kept("[mcp_servers.fastctx] tool_timeout_sec = 300"),
                     PreviewDetail::kept("[mcp_servers.fastctx.env] FASTCTX_LAZY_SHARED = 1"),
+                    PreviewDetail::kept("[mcp_servers.fastctx.env] FASTCTX_STRUCTURED = 1"),
                 ]);
                 match previous_token_limit {
                     Some(current) if current == new_limit => {}

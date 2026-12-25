@@ -161,11 +161,14 @@ pub(crate) enum KnownLegacyGuidance {
     CodexV3,
     /// Combined API and script guidance before structured result routing.
     CodexV4,
+    /// Explicit data opt-in before the Codex structured default.
+    CodexV5,
 }
 
 impl KnownLegacyGuidance {
     /// Every superseded release this build still recognises, newest first.
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 8] = [
+        Self::CodexV5,
         Self::CodexV4,
         Self::CodexV3,
         Self::CodexV2,
@@ -177,6 +180,18 @@ impl KnownLegacyGuidance {
 
     fn guidance(self) -> (&'static str, &'static str) {
         match self {
+            Self::CodexV5 => (
+                concat!(
+                    "## FastCtx\n",
+                    "Omit `data` for reading. In Code Mode, use `data: true` when processing `structuredContent`, e.g. pass grep matches to `paths` for batch reads or edits. ",
+                    "Run scripts where the data lives to use project libraries, transform files together or diagnose remote systems. ",
+                    "Both can return just the evidence needed for the next decision.\n",
+                    "- For local excerpts, mixed encodings or images, use `inspect_local_file` in place of `cat` or `Get-Content`.\n",
+                    "- For paged or structured search results, use `grep` (content) and `glob` (paths) in place of `rg` and `find`.\n",
+                    "- Use FastCtx's `replace` for ordered substitutions with previews and change checks, `apply_patch` for focused edits.\n",
+                ),
+                Self::CodexV4.guidance().1,
+            ),
             Self::CodexV4 => (
                 concat!(
                     "## FastCtx\n",
@@ -246,7 +261,7 @@ impl KnownLegacyGuidance {
             output.push_str(FILE_GUIDANCE_SUFFIX);
         }
         if fastshell_enabled {
-            if !matches!(self, Self::CodexV2 | Self::CodexV4) {
+            if !matches!(self, Self::CodexV2 | Self::CodexV4 | Self::CodexV5) {
                 output.push('\n');
             }
             output.push_str(shell_guidance);
@@ -302,7 +317,7 @@ pub fn section(fastshell_enabled: bool) -> String {
     output.push('\n');
     output.push_str(concat!(
         "## FastCtx\n",
-        "Omit `data` for reading. In Code Mode, use `data: true` when processing `structuredContent`, e.g. pass grep matches to `paths` for batch reads or edits. ",
+        "Use `readable: true` for display. In Code Mode, use `structuredContent` by default, e.g. pass grep matches to `paths` for batch reads or edits. ",
         "Run scripts where the data lives to use project libraries, transform files together or diagnose remote systems. ",
         "Both can return just the evidence needed for the next decision.\n",
         "- For local excerpts, mixed encodings or images, use `inspect_local_file` in place of `cat` or `Get-Content`.\n",

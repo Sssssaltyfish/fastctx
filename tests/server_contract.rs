@@ -772,6 +772,34 @@ fn read_response(reader: &mut impl BufRead) -> Value {
 }
 
 #[test]
+fn structured_session_defaults_to_data_and_preserves_display_and_hex() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("read.txt");
+    write(&path, "hello");
+    let read = |args| {
+        let mut command = fastctx_command();
+        command
+            .env("FASTCTX_STRUCTURED", "1")
+            .env("FASTCTX_LAZY_SHARED", "1");
+        call_tool(command, "inspect_local_file", args)
+    };
+    let data = read(json!({"file_path":path}));
+    assert_eq!(data["result"]["structuredContent"]["text"], "hello");
+    for args in [
+        json!({"file_path":path,"readable":true}),
+        json!({"file_path":path,"data":false}),
+        json!({"file_path":path,"view":"hex"}),
+    ] {
+        let r = read(args);
+        assert!(r["result"]["content"][0]["text"].is_string(), "{r}");
+        assert_ne!(r["result"]["isError"], true);
+    }
+    let invalid = read(json!({"file_path":path,"readable":true,"data":true}));
+    assert_eq!(invalid["error"]["code"], -32602);
+}
+
+#[test]
 fn code_mode_pages_feed_text_ranges_without_rendering_a_second_copy() {
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();

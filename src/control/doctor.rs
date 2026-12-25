@@ -694,6 +694,9 @@ fn missing_receipt_keys(
     if env.get("FASTCTX_LAZY_SHARED").is_none() {
         missing.push("mcp_servers.fastctx.env.FASTCTX_LAZY_SHARED");
     }
+    if env.get("FASTCTX_STRUCTURED").is_none() {
+        missing.push("mcp_servers.fastctx.env.FASTCTX_STRUCTURED");
+    }
     missing
 }
 

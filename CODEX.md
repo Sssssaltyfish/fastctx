@@ -1,6 +1,7 @@
 # FastCtx for Codex
 
-Use the default response for reading and `data: true` for computation. The same
+Use the Codex profile's default structured response for computation and
+`readable: true` for display. The same
 tools support both formats, including on Code Mode-only models. No Codex patch
 or second MCP server is required.
 
@@ -27,7 +28,7 @@ enabled = true
 command = "C:/Tools/fastctx-codex/fastctx.exe"
 args = ["serve", "--enable-shell"]
 omit_tools_from = ["deferred"]
-env = { FASTCTX_LAZY_SHARED = "1" }
+env = { FASTCTX_LAZY_SHARED = "1", FASTCTX_STRUCTURED = "1" }
 tool_timeout_sec = 300
 
 [mcp_servers.fastctx.tools.replace]
@@ -47,7 +48,7 @@ interpreter, e.g. `pwsh -NoProfile -Command 'Get-Date -Format o'`.
 
 ### Startup and upgrades
 
-This branch's `apply` enables lazy sharing, removes the FastCtx direct-only
+This branch's `apply` enables lazy sharing and structured results, removes the FastCtx direct-only
 entry and updates the managed block in AGENTS.md. Manual configuration avoids
 changes to shared output limits and AGENTS.md. In a manual profile, **replace**
 the previous `FASTCTX_STANDALONE` setting. Leaving it set to `1` explicitly
@@ -94,18 +95,18 @@ Split batch reads into at most 32 text ranges per call. For commands,
 check the exit status and print only the output needed for the next step.
 
 ```js
-const r = await tools.mcp__fastctx__run({ command: "git diff --check", data: true })
+const r = await tools.mcp__fastctx__run({ command: "git diff --check" })
 if (r.isError) throw Error(r.content[0]?.text)
 const { exitCode, stdout, stderr, timedOut, truncated } = r.structuredContent
 text({ exitCode, timedOut, truncated })
 if (exitCode !== 0 || timedOut) text([stdout.slice(-500), stderr.slice(-500)])
 ```
 
-For a quick look, use a direct call if available or forward the normal content
+For a quick look, pass `readable: true` in a direct call or forward the content
 in Code Mode. On hosts without `content()`, print the text blocks with `text()`.
 
 ```js
-const r = await tools.mcp__fastctx__grep({ pattern: "TODO", output_mode: "content", head_limit: 5 })
+const r = await tools.mcp__fastctx__grep({ pattern: "TODO", output_mode: "content", head_limit: 5, readable: true })
 content(r.content)
 ```
 
@@ -117,7 +118,7 @@ to the Code Mode call. Stop iterating as soon as the question is answered.
 async function* pages(name, args) {
   let offset = args.offset
   do {
-    const r = await tools["mcp__fastctx__" + name]({ ...args, offset, data: true })
+    const r = await tools["mcp__fastctx__" + name]({ ...args, offset })
     if (r.isError || !r.structuredContent) throw Error(r.content[0]?.text ?? "Missing data")
     yield r.structuredContent
     offset = r.structuredContent.nextOffset
@@ -144,7 +145,7 @@ operation and retrieve it with `const f = eval(load("f"))` in later cells.
 
 ```js
 store("f", `async (name, args) => {
-  const r = await tools["mcp__fastctx__" + name]({ ...args, data: true })
+  const r = await tools["mcp__fastctx__" + name](args)
   if (r.isError || !r.structuredContent) throw Error(r.content[0]?.text ?? "Missing data")
   return r.structuredContent
 }`)
@@ -178,8 +179,7 @@ const batch = {
     { pattern: "oldClient.", replacement: "client." },
     { glob: ["src/api/**"], pattern: "client.fetch(", replacement: "client.get(" }
   ],
-  max_replacements: 50,
-  data: true
+  max_replacements: 50
 }
 const r = await tools.mcp__fastctx__replace({ ...batch, dry_run: true })
 if (r.isError) throw Error(r.content[0]?.text)
@@ -200,11 +200,15 @@ others succeed. Check the failure list before deciding what to retry.
 
 ## Result contract
 
-Direct calls keep the normal text or media response. With `data: true`, success
-uses only `structuredContent` with an empty `content` array. Errors retain MCP
-text and `isError`. Calling directly with `data: true` can put the JSON into
-model context. Code Mode keeps intermediate objects local to the script unless
-you print them. Host diagnostics and tool history are separate.
+With `FASTCTX_STRUCTURED=1`, successful text operations return `structuredContent`
+and an empty `content` array by default. Request `readable: true` to get text.
+Hex, images and PDFs keep their normal content blocks. Errors retain MCP text
+and `isError`. Direct calls may put JSON into model context. Code Mode keeps
+intermediate objects local unless you print them.
+
+Without this setting, MCP tools default to display output and advertise
+`data: true` for structured results. The server still accepts the legacy
+`data` flag in the Codex profile. Never pass both flags in one request.
 
 | Tool | Structured result |
 | --- | --- |

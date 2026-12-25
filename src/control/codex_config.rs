@@ -458,6 +458,7 @@ fn build_fastctx_table(expected: &ExpectedConfig) -> Table {
     table.insert("omit_tools_from", value(Array::from_iter(["deferred"])));
     let mut env = Table::new();
     env.insert("FASTCTX_LAZY_SHARED", value("1"));
+    env.insert("FASTCTX_STRUCTURED", value("1"));
     env.insert("FASTCTX_TOKEN_BUDGET", value(global.to_string()));
     insert_tool_budget(
         &mut env,
@@ -688,6 +689,7 @@ fn check_env(
     drift: &mut Vec<String>,
 ) {
     check_env_value(env, "FASTCTX_LAZY_SHARED", Some(1), drift);
+    check_env_value(env, "FASTCTX_STRUCTURED", Some(1), drift);
     check_env_value(env, "FASTCTX_TOKEN_BUDGET", Some(global), drift);
     check_env_value(
         env,

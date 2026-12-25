@@ -40,6 +40,7 @@ fn micro_edit_golden_preserves_every_unowned_byte_and_writes_the_exact_private_s
         "\n",
         "[mcp_servers.fastctx.env]\n",
         "FASTCTX_LAZY_SHARED = \"1\"\n",
+        "FASTCTX_STRUCTURED = \"1\"\n",
         "FASTCTX_TOKEN_BUDGET = \"54000\"\n",
         "FASTCTX_GREP_TOKEN_BUDGET = \"27000\"\n",
         "FASTCTX_GLOB_TOKEN_BUDGET = \"13500\"\n",

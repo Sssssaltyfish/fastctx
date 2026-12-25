@@ -15,7 +15,7 @@ FastCtx 是一个纯本地的 Rust 工具运行时，通过 MCP 提供文件读�
 
 Codex 配置使用 `FASTCTX_LAZY_SHARED=1`。临时客户端在本进程查询工具列表，正常会话在第一次调用工具时接入共享引擎。宿主、连接、请求和后台任务全部结束后，引擎空闲十分钟会退出。Windows 关闭启动它的进程树时，引擎可能提前退出。代理会报告中断的调用并尝试重连，不自动重放命令。需要跨进程常驻时，参见[启动与升级](CODEX.md#startup-and-upgrades)。
 
-阅读结果时省略 `data`。在 Code Mode 中串联操作时，传入 `data: true`，在脚本内使用 `structuredContent`。此时前台命令分别返回 `stdout` 和 `stderr`。[示例与结果字段](CODEX.md#code-mode-examples)。
+Codex 配置启用 `FASTCTX_STRUCTURED=1`。在 Code Mode 中先检查 `isError`，再使用 `structuredContent`。需要直接阅读时传入 `readable: true`。其他未启用此选项的 MCP 配置仍默认返回文本。[示例与结果字段](CODEX.md#code-mode-examples)。
 
 ### 上游版本安装方式
 
@@ -325,7 +325,7 @@ V:/repo/src/edit/locks.rs
 
 ### `run`
 
-`run` 前台执行 Bash 命令。默认文本结果合并 stdout 和 stderr，附带退出码。指定 `data: true` 后分别返回两个输出流。Windows 使用 Git Bash，macOS 和 Linux 使用系统 Bash。
+`run` 前台执行 Bash 命令。文本结果合并 stdout 和 stderr，附带退出码。结构化结果分别返回两个输出流。Windows 使用 Git Bash，macOS 和 Linux 使用系统 Bash。
 
 ```json
 {

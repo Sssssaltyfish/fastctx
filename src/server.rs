@@ -142,6 +142,24 @@ impl FastCtxServer {
             route.attr.input_schema = Arc::new(crate::tool_schema::normalize_published_schema(
                 &route.attr.input_schema,
             ));
+            if session.environment.var("FASTCTX_STRUCTURED").as_deref() == Ok("1") {
+                let schema = Arc::make_mut(&mut route.attr.input_schema);
+                let properties = schema
+                    .get_mut("properties")
+                    .and_then(|v| v.as_object_mut())
+                    .expect("tool parameters must be an object");
+                let mut flag = properties.remove("data").expect("missing response flag");
+                let shape = flag["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .split_once("structuredContent ")
+                    .map_or("", |(_, shape)| shape);
+                flag["description"] = format!(
+                    "True for display. Otherwise check isError and use structuredContent {shape}"
+                )
+                .into();
+                properties.insert("readable".into(), flag);
+            }
         }
         let definitions = tool_router.list_all();
         ToolManifest::validate(&definitions, options.enable_shell)
@@ -283,6 +301,37 @@ impl FastCtxServer {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for FastCtxServer {
+    async fn call_tool(
+        &self,
+        mut request: rmcp::model::CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        // Translate at the session boundary. Old scripts may still explicitly select data.
+        let args = request.arguments.get_or_insert_with(Default::default);
+        if let Some(readable) = args.remove("readable") {
+            let Some(readable) = readable.as_bool().filter(|_| !args.contains_key("data")) else {
+                return Err(rmcp::ErrorData::invalid_params(
+                    "Use a boolean readable without data",
+                    None,
+                ));
+            };
+            args.insert("data".into(), (!readable).into());
+        } else if self
+            .session
+            .environment
+            .var("FASTCTX_STRUCTURED")
+            .as_deref()
+            == Ok("1")
+        {
+            args.entry("data").or_insert(true.into());
+        }
+        self.tool_router
+            .call(rmcp::handler::server::tool::ToolCallContext::new(
+                self, request, context,
+            ))
+            .await
+    }
+
     fn get_info(&self) -> ServerInfo {
         self.activity.touch();
         ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
