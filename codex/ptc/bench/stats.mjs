@@ -5,12 +5,15 @@ import {guideFor} from './wire.mjs'
 const read=f=>readFileSync(f,'utf8')
 const rows=f=>existsSync(f)?read(f).trim().split('\n').filter(Boolean).map(s=>JSON.parse(s)):[]
 const progress=process.argv.includes('--progress')
+const fourth=process.argv.includes('--study4')
 const variants=['none','old','core','text','full']
 const expected={trace:[4],ledger:[38,49],routes:[50,72]}
+const arms={audit:['none','write','jq'],routes:['write','edit','jq'],ledger:['rules','write'],trace:['write']}
+if(fourth)expected.audit=[5]
 const all=[],failed=[]
 const count=(a,k)=>a.reduce((n,r)=>n+r[k],0)
 for(const log of readdirSync('.')){
-  const tag=log.match(/^ptc3-([a-z0-9]+)-(trace|routes|ledger)-(none|old|core|text|full)\.log$/)
+  const tag=log.match(fourth?/^ptc4-([a-z0-9]+)-(trace|routes|ledger|audit)-(none|rules|write|edit|jq)\.log$/:/^ptc3-([a-z0-9]+)-(trace|routes|ledger)-(none|old|core|text|full)\.log$/)
   if(!tag)continue
   const [,block,suite,variant]=tag
   const folder=read(log).split(/\s/)[0]
@@ -85,24 +88,39 @@ for(const log of readdirSync('.')){
     mcpErrors:m.filter(x=>x.status!=='completed'||x.isError).length,
     grep:operations.filter(e=>e[4]==='grep').length,replace:operations.filter(e=>e[4]==='replace').length,
     review:by('auxiliary').length,backoffs:by('backoff').length,seconds:+turns.at(-1)[0],peak:Math.max(...u.map(e=>e[3].inputTokens))}
+  if(fourth){
+    const main=by('billing').map(e=>e[2]), aux=by('aux-billing').map(e=>e[2])
+    assert.equal(main.length,u.length,folder+' main billing')
+    assert.deepEqual(['input','cached','write','output'].map(k=>count(main,k)),[I,C,W,O],folder+' provider usage')
+    assert.equal(aux.length,row.review,folder+' missing reviewer billing')
+    assert.ok(aux.every(x=>x.model==='gpt-6-luna'&&x.input>=x.write+x.cached&&x.input<128000),folder+' reviewer rate')
+    const reviewUsd=aux.reduce((s,x)=>s+((x.input-x.cached-x.write)*0.10+x.cached*0.01+x.write*0.125+x.output*0.50)/1e6,0)
+    const commits=operations.filter(e=>Array.isArray(e[7]?.changes))
+    Object.assign(row,{reviewUsd:+reviewUsd.toFixed(9),totalUsd:+(usd+reviewUsd).toFixed(9),
+      writes:commits.length,targets:commits.reduce((s,e)=>s+e[7].changes.length,0),
+      largest:Math.max(0,...commits.map(e=>e[7].changes.length)),expects:operations.filter(e=>e[7]?.expect!=null).length,
+      jqCalls:calls(/(?<![\w.])jq\s*\(/),editCalls:calls(/(?<![\w.])edit\s*\(/),writeCalls:calls(/(?<![\w.])write\s*\(/)})
+  }
   all.push(row)
   console.log(block,suite,variant,passed?'ok':'FAIL',row.checks,row.usd,row.requests,row.displays,row.patterns,row.runExec,row.scriptErrors)
 }
 if(progress)process.exit()
 for(const suite of Object.keys(expected)){
   const runs=all.filter(r=>r.suite===suite)
-  const sizes=variants.map(v=>runs.filter(r=>r.variant===v).length)
+  const sizes=(fourth?arms[suite]:variants).map(v=>runs.filter(r=>r.variant===v).length)
   assert.ok(sizes[0]&&sizes.every(n=>n===sizes[0]),suite+' incomplete pairing')
 }
 const csv=rows=>[Object.keys(rows[0]),...rows.map(r=>Object.values(r))].map(r=>r.join(',')).join('\n')+'\n'
-writeFileSync('ptc3-results.csv',csv(all))
-if(failed.length)writeFileSync('ptc3-incomplete.csv',csv(failed))
+const prefix=fourth?'ptc4-':'ptc3-'
+writeFileSync(prefix+'results.csv',csv(all))
+if(failed.length)writeFileSync(prefix+'incomplete.csv',csv(failed))
 const summary=[]
-for(const suite of ['all',...Object.keys(expected)])for(const variant of variants){
+for(const suite of fourth?Object.keys(arms):['all',...Object.keys(expected)])for(const variant of fourth?arms[suite]:variants){
   const a=all.filter(r=>r.variant===variant&&(suite==='all'||r.suite===suite))
   const row={suite,variant,n:a.length,passed:a.filter(x=>x.passed).length}
+  if(fourth)for(const key of ['reviewUsd','totalUsd','review','writes','targets','jqCalls','editCalls','writeCalls','expects'])row[key]=+(count(a,key)/a.length).toFixed(9)
   for(const key of ['first','miss','cached','output','requests','toolKiB','usd','seconds','mcp','scriptErrors','mcpErrors'])row[key]=+(count(a,key)/a.length).toFixed(6)
   summary.push(row)
 }
-writeFileSync('ptc3-summary.csv',csv(summary))
+writeFileSync(prefix+'summary.csv',csv(summary))
 console.log('completed',all.length,'turns',all.reduce((n,r)=>n+expected[r.suite].length,0),'requests',count(all,'requests'),'USD',count(all,'usd'),'incomplete USD',count(failed,'usd'))

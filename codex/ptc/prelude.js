@@ -1,6 +1,7 @@
 // Inject before each Code Mode cell. The host substitutes the session cwd and study arm.
 (() => {
   const g = globalThis, root = /*ROOT*/"", variant = /*VARIANT*/"full"
+  const enhanced = ['rules','write','edit','jq'].includes(variant)
   const api = {}, prefix = 'mcp__fastctx__'
   for (const [name, fn] of Object.entries(g.tools))
     if (name.startsWith(prefix)) api[name.slice(prefix.length)] = fn
@@ -67,7 +68,7 @@
         if (i === 0 && cursor?.line != null) {
           const prev = rows.at(-1)
           if (!prev || prev.path !== relative(row.path) || prev.nextOffset !== row.offset ||
-              prev.encoding !== row.encoding || prev.totalLines !== row.totalLines)
+              prev.encoding !== row.encoding || prev.totalLines !== row.totalLines || prev.revision !== row.revision)
             throw Error('Read continuation changed: ' + row.path)
           prev.text += row.text
           prev.nextOffset = row.nextOffset
@@ -89,17 +90,21 @@
   }
   const replace = print => async (files, pattern, replacement, options) => {
     const batch = Array.isArray(pattern)
-    const {dryRun, maxReplacements, encoding, fallbackEncoding, ...flags} = (batch ? replacement : options) ?? {}
+    const {dryRun, maxReplacements, expect, encoding, fallbackEncoding, ...flags} = (batch ? replacement : options) ?? {}
     const target = Array.isArray(files) ? {path: '.', paths: files} : {path: files}
     if (target.paths?.length === 0) {
+      if (expect != null && expect !== 0) throw Error('Expected ' + expect + ' matches, got 0. Nothing written.')
       if (print) return g.text('[No files]\n')
+      if (enhanced) return {count:0,fileCount:0,failed:0,...(batch?{editCounts:pattern.map(()=>0)}:{})}
       return {dryRun: !!dryRun, count: 0, fileCount: 0, files: [], failed: 0, failures: [],
         skipped: 0, unreachable: 0, truncated: false, ...(batch ? {editCounts: pattern.map(() => 0)} : {})}
     }
     const edits = batch ? {edits: pattern.map(rule)} : {pattern, replacement}
     const result = await call('replace', {...target, ...rule(flags), ...edits, dry_run: dryRun,
+      ...(enhanced ? {literal_replacement:true, expect} : {}),
       max_replacements: maxReplacements, encoding, fallback_encoding: fallbackEncoding}, print)
     if (print) return
+    if (enhanced) return report(result)
     return {...result, files: result.files.map(local), failures: result.failures.map(local)}
   }
 
@@ -107,7 +112,35 @@
     g[name] = bind(false)
     if (variant !== 'core') g[name + '_text'] = bind(true)
   }
-  if (variant === 'full') {
+  function report(r) {
+    const out = {count:r.count, fileCount:r.fileCount, failed:r.failed}
+    if (r.editCounts) out.editCounts = r.editCounts
+    if (r.failures?.length) out.failures = r.failures.map(local)
+    for (const k of ['aborted','unchanged','skipped','unreachable','truncated','dryRun'])
+      if (r[k]) out[k] = r[k]
+    return out
+  }
+  function complete(file) {
+    if (typeof file.revision !== 'string' || (file.offset != null && file.offset !== 1) ||
+        (file.nextOffset != null)) throw Error('Expected a complete read of ' + file.path)
+  }
+  async function write(files) {
+    const changes = many(files).map(f => {
+      if (typeof f?.path !== 'string' || typeof f.text !== 'string') throw Error('Expected {path, text} in write')
+      if ('revision' in f || 'offset' in f || 'nextOffset' in f) complete(f)
+      return {path:f.path, text:f.text, revision:f.revision}
+    })
+    return changes.length ? report(await call('replace',{path:'.',changes},false)) : {count:0,fileCount:0,failed:0}
+  }
+  if (variant === 'write' || variant === 'jq') g.write = write
+  if (variant === 'edit') g.edit = (files, transform) => write(files.flatMap(f => {
+    complete(f)
+    const next = transform(f.text, f.path)
+    if (next === undefined || next === f.text) return []
+    if (typeof next !== 'string') throw Error('edit callback must return a string or undefined')
+    return [{...f,text:next}]
+  }))
+  if (variant === 'full' || enhanced) {
     g.run = async (cmd, {cwd, maxTokens, yieldMs} = {}) => {
       const r = await g.tools.exec_command({cmd, workdir: cwd, max_output_tokens: maxTokens, yield_time_ms: yieldMs})
       if (typeof r.output !== 'string') throw Error('Unexpected command result: ' + JSON.stringify(r))

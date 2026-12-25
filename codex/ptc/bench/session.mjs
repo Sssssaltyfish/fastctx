@@ -3,7 +3,7 @@ import {spawn,spawnSync} from 'node:child_process'
 import {join,basename,dirname} from 'node:path'
 const variant=process.argv.find(v=>v.startsWith('--case='))?.slice(7)
 const suite=process.argv.find(v=>v.startsWith('--suite='))?.slice(8)??'ledger'
-assert.ok(['ledger','routes','trace'].includes(suite))
+assert.ok(['ledger','routes','trace','audit'].includes(suite))
 const {fixture,tasks,check}=await import('./'+suite+'.mjs')
 import {pathToFileURL} from 'node:url'
 import {createInterface} from 'node:readline'
@@ -22,7 +22,7 @@ const cli=join(process.env.USERPROFILE,'.cargo','bin','openai-codex.exe').replac
 const host=process.env.CODE_MODE_HOST
 assert.ok(existsSync(cli)&&existsSync(host),'need openai-codex and CODE_MODE_HOST')
 const pre=variant!=='none', lab=catalog?'catalog':'bench'
-assert.ok(['none','old','core','text','full'].includes(variant))
+assert.ok(['none','old','core','text','full','rules','write','edit','jq'].includes(variant))
 const exe=variant==='old'?process.env.OLD_FASTCTX:process.env.PTC_FASTCTX
 if(pre)assert.ok(existsSync(exe),'missing FastCtx binary')
 if(pre&&variant!=='old')tmp.FASTCTX_PTC='1'

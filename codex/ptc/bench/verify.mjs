@@ -70,6 +70,34 @@ try{
   await g.replace_text(targets,'key:','tag:',{dryRun:true})
   assert.ok(emitted.pop().includes('2'))
   assert.equal((await g.read(targets))[0].text,rows[0].text)
+  const fresh=variant=>{
+    const h={tools,ALL_TOOLS:Object.keys(tools).map(name=>({name})),text:s=>emitted.push(s)}
+    runInNewContext(prelude(cwd,variant),h)
+    return h
+  }
+  const next=fresh('write')
+  const [snapshot]=await next.read('src/b.ts')
+  assert.equal(snapshot.revision.length,64)
+  const [partial]=await next.read('src/b.ts',{limit:1})
+  await assert.rejects(next.write(partial),/complete read/)
+  const [big]=await next.read('large.txt')
+  assert.equal(big.revision.length,64)
+  assert.equal(big.text,large.text)
+  const create={path:'report.json',text:'[]\n'}
+  const result=await next.write([{...snapshot,text:'changed\n'},create])
+  assert.equal(result.count,2,JSON.stringify(result))
+  const stale=await next.write([snapshot,{path:'never.txt',text:'x'}])
+  assert.equal(stale.failed,1)
+  assert.equal(stale.aborted,true)
+  assert.equal((await next.glob('never.txt')).length,0)
+  assert.equal((await next.write(create)).failed,1)
+  const dollars='${path} $1 $$'
+  await assert.rejects(next.replace('src/b.ts','changed',dollars,{literal:true,expect:2}),/expect/i)
+  assert.equal((await next.replace('src/b.ts','changed',dollars,{literal:true,expect:1})).count,1)
+  assert.equal(readFileSync(join(cwd,'src/b.ts'),'utf8'),dollars+'\n')
+  const cb=fresh('edit')
+  assert.equal((await cb.edit(await cb.read(['src/b.ts','report.json']),(s,p)=>p.endsWith('.ts')?'edited\n':undefined)).count,1)
+  assert.equal(readFileSync(join(cwd,'src/b.ts'),'utf8'),'edited\n')
   console.log('PTC integration passed',root)
 }finally{
   child.stdin.end()

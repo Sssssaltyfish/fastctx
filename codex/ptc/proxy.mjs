@@ -4,10 +4,11 @@ import {Duplex} from 'node:stream'
 import {once} from 'node:events'
 import {readFileSync} from 'node:fs'
 export function prelude(cwd, variant='full') {
-  if (!['core','text','full'].includes(variant)) throw Error('unknown PTC variant')
+  if (!['core','text','full','rules','write','edit','jq'].includes(variant)) throw Error('unknown PTC variant')
   return readFileSync(new URL('./prelude.js',import.meta.url),'utf8')
     .replace('/*ROOT*/""',()=>JSON.stringify(cwd.replaceAll('\\','/')))
-    .replace('/*VARIANT*/"full"',JSON.stringify(variant))
+    .replace('/*VARIANT*/"full"',JSON.stringify(variant)) +
+    (variant==='jq' ? '\n;' + readFileSync(new URL('./jq.js',import.meta.url),'utf8') : '')
 }
 function varint(n) {
   const a=[]

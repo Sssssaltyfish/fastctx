@@ -27,6 +27,60 @@ text({exitCode, output})
 * `replace` takes a file, a directory with an optional glob filter, or an exact list of files rooted in the working directory. Ordered rules, dry run and replacement limits use the existing backend. No callback editor is installed.
 * The four file `_text` functions use FastCtx's own readable path. The `FASTCTX_PTC=1` opt-in shortens workspace paths and omits redundant successful completion notes for inspection. Truncation, errors and skip reports remain visible. Command helpers use the built-in `tools.exec_command` with the host's timeout and output semantics. Continue a live session with `tools.write_stdin`.
 
+## Batch changes and optional jq
+
+For the extended bindings, pass the same variant to `prelude(cwd, variant)` in
+[proxy.mjs](proxy.mjs) and `guideFor(variant)` in [bench/wire.mjs](bench/wire.mjs).
+The latter builds the model instructions from [globals.md](globals.md) and
+[changes.md](changes.md). The original `full` preset remains available for replay.
+
+* `rules` adds compact mutation reports and exact total `expect` to the four file
+  helpers and command helpers. In this preset and its derivatives, `literal:true`
+  applies to the pattern and replacement. Regex rules still expand captures.
+  The legacy MCP interface retains its pattern-only literal flag unless the
+  caller also sets `literal_replacement:true`.
+* `write` adds one batch of independent file updates and creations.
+* `edit` tests a synchronous transform over snapshot rows in place of `write`.
+  The callback runs in Code Mode and returns a string or undefined. Only changed
+  rows are submitted. Both presets use the same Rust implementation.
+* `jq` adds a read-only JSON query helper to `write`. This optional Windows
+  adapter needs Node and jq 1.8.2 on the sandbox PATH and a PowerShell shell.
+
+```js
+const rows = await read("config/*.json")
+for (const row of rows) {
+  const obj = JSON.parse(row.text)
+  if (obj.enabled) row.text = JSON.stringify({...obj, version: 2}, null, 2) + "\n"
+}
+text(await write(rows))
+text(await write({path:"new.json", text:"[]\n"}))
+text(await replace("src", "oldName", "newName", {literal:true, expect:3}))
+```
+
+Whole-file reads carry a revision of the original bytes. Keep it when updating.
+Partial reads and search windows cannot be submitted as updates. Without a
+revision the backend creates a UTF-8 file exclusively in an existing directory.
+Keep existing encodings detectable when editing. The backend validates the
+batch before writing and checks each target again at commit. Each file is
+atomic. A failure during commit can leave earlier changes in place. Inspect
+`failed`, `failures` and `truncated` in the result. A full-file batch uses one
+structured MCP replace call with `path:"."` and `changes`, under the usual
+mutation approval policy.
+
+```js
+const [totals] = await jq("add | group_by(.region) | map({region:.[0].region, count:length})",
+  "exports/*.json", {slurp:true})
+text(totals)
+```
+
+The returned array holds one parsed JS value per jq output. Empty output yields
+`[]`, JSON null yields `[null]`, and a single array yields `[[...]]`. Unmatched
+patterns yield no output. Literal paths and simple wildcards are expanded in
+argument order. Overlapping patterns can repeat files. Numbers use JS precision.
+The adapter starts one jq process per query through the built-in command tool.
+The command, including expanded paths, must fit 30,000 characters. Truncated
+output is rejected. Aggregate large inputs in jq before returning values to JS.
+
 ## Integration
 
 [proxy.mjs](proxy.mjs) forwards HTTP/2 to the native gRPC stdio host. It prepends
@@ -84,3 +138,21 @@ sessions separately, checks usage totals, runs hidden checks and counts complete
 cells per task and arm. The price estimate assumes USD 8/10/0.40/40 per million
 ordinary input, 30-minute cache writes, cache reads and output tokens. Independent
 review model usage is outside the main thread totals.
+
+### Selective batch and jq comparison
+
+With the new binary in `PTC_FASTCTX`, run in a fresh output directory. The
+two blocks reverse the order of variants within each comparison. The study
+checks exact final usage against terminal SSE events and reports separate
+reviewer cost where available. The pricing assumptions for GPT-6 Luna are
+USD 0.10/0.125/0.01/0.50 per million in the same order as above.
+
+```powershell
+node "$bench/verify-jq.mjs"
+$env:PTC_STUDY = '4'
+$env:PTC_JOBS = '3'
+node "$bench/batch.mjs" a1 audit-jq audit-write audit-none
+node "$bench/batch.mjs" a1 routes-write routes-edit routes-jq ledger-rules ledger-write trace-write
+node "$bench/batch.mjs" a2 audit-none audit-write audit-jq routes-jq routes-edit routes-write trace-write ledger-write ledger-rules
+node "$bench/stats.mjs" --study4
+```

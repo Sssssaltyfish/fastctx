@@ -4,6 +4,7 @@ mod document;
 mod locks;
 pub(crate) mod private_storage;
 mod replace;
+pub(crate) mod write;
 
 use crate::budget::token_budget;
 use crate::glob_filter::GlobPatterns;
@@ -39,13 +40,17 @@ pub struct ReplaceRequest {
     pub replacement: Option<String>,
     /// Instead of pattern + replacement, give 1–32 ordered edits. Each sees prior results, inherits flags and may narrow glob. One total cap. Data includes editCounts in order.
     pub edits: Option<Vec<ReplaceEdit>>,
+    /// Whole-file writes for Code Mode. Requires path "." and structured output, with no replacement options.
+    #[serde(default, deserialize_with = "explicit_list")]
+    #[schemars(with = "Option<Vec<write::WriteChange>>")]
+    pub changes: Option<Vec<write::WriteChange>>,
     /// File or directory to edit.
     #[schemars(description = crate::model_guidance::local_path_description(
         "File or directory to edit."
     ))]
     pub path: String,
     /// Restrict a directory to exact files from glob.files or grep.matches. Paths relative to session cwd.
-    #[serde(default, deserialize_with = "explicit_paths")]
+    #[serde(default, deserialize_with = "explicit_list")]
     #[schemars(with = "Option<Vec<String>>")]
     #[schemars(length(min = 1, max = 10000))]
     pub paths: Option<Vec<String>>,
@@ -56,12 +61,16 @@ pub struct ReplaceRequest {
     pub glob: Option<GlobPatterns>,
     /// Match pattern literally.
     pub literal: Option<bool>,
+    /// Also treat replacement text literally for rules where literal is true.
+    pub literal_replacement: Option<bool>,
     /// Case-insensitive matching.
     pub case_insensitive: Option<bool>,
     /// `.` matches newlines and `\n` also matches `\r\n`.
     pub dot_all: Option<bool>,
     /// Abort before writing if total matches exceed this.
     pub max_replacements: Option<usize>,
+    /// Require exactly this many total matches before preview or write.
+    pub expect: Option<usize>,
     /// Preview matches and counts without writing.
     pub dry_run: Option<bool>,
     /// Single-file encoding override (WHATWG).
@@ -71,7 +80,9 @@ pub struct ReplaceRequest {
 }
 
 // A null selection must never widen an intended batch to the entire directory.
-fn explicit_paths<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
+fn explicit_list<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<Vec<T>>, D::Error> {
     Vec::deserialize(d).map(Some)
 }
 
@@ -162,17 +173,110 @@ mod tests {
             pattern: Some(pattern.to_string()),
             replacement: Some(replacement.to_string()),
             edits: None,
+            changes: None,
             path: crate::paths::display_path(path),
             paths: None,
             glob: None,
             literal: None,
+            literal_replacement: None,
             case_insensitive: None,
             dot_all: None,
             max_replacements: None,
+            expect: None,
             dry_run: None,
             encoding: None,
             fallback_encoding: None,
         }
+    }
+
+    #[test]
+    fn literal_replacements_opt_in_per_effective_rule_without_changing_legacy_mcp() {
+        use serde_json::json;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("sample.js");
+        let editor = ReplaceService::new();
+        std::fs::write(&path, "a.b old\r\n").unwrap();
+        let mut legacy = request(&path, "a.b", "[$0]$$");
+        legacy.literal = Some(true);
+        assert!(!editor.replace(legacy).is_error);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[a.b]$ old\r\n");
+
+        let req = serde_json::from_value(json!({
+            "path": path, "data":true, "literal":true, "literal_replacement":true,
+            "edits":[
+                {"pattern":"[a.b]$", "replacement":"${unbound} $0 $$"},
+                {"literal":false, "pattern":"(old)", "replacement":"[$1]"}
+            ],
+            "expect":2
+        }))
+        .unwrap();
+        assert_eq!(
+            editor.replace(req).data.unwrap()["editCounts"],
+            json!([1, 1])
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "${unbound} $0 $$ [old]\r\n"
+        );
+    }
+
+    #[test]
+    fn expect_validates_the_entire_plan_on_preview_and_again_on_apply() {
+        use serde_json::json;
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("a.txt");
+        let b = root.path().join("b.txt");
+        std::fs::write(&a, "old").unwrap();
+        std::fs::write(&b, "old").unwrap();
+        let editor = ReplaceService::new();
+        let mut req: ReplaceRequest = serde_json::from_value(json!({
+            "path":root.path(), "pattern":"old", "replacement":"new",
+            "data":true, "dry_run":true, "expect":3
+        }))
+        .unwrap();
+        assert!(editor.replace(req.clone()).is_error);
+        req.expect = Some(2);
+        assert_eq!(editor.replace(req.clone()).data.unwrap()["count"], 2);
+        std::fs::write(&b, "old old").unwrap();
+        req.dry_run = Some(false);
+        assert!(editor.replace(req.clone()).is_error);
+        assert_eq!(std::fs::read(&a).unwrap(), b"old");
+        assert_eq!(std::fs::read(&b).unwrap(), b"old old");
+        req.expect = Some(3);
+        assert_eq!(editor.replace(req.clone()).data.unwrap()["count"], 3);
+        req.expect = Some(0);
+        assert_eq!(editor.replace(req).data.unwrap()["count"], 0);
+    }
+
+    #[test]
+    fn whole_file_writes_cannot_mix_with_replacement_requests_or_accept_empty_lists() {
+        use serde_json::json;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("side_effect.txt");
+        let editor = ReplaceService::new();
+        let changes = json!([{"path":path,"text":"never"}]);
+        for mut args in [
+            json!({"path":".","data":true,"changes":[]}),
+            json!({"path":".","data":false}),
+            json!({"path":root.path(),"data":true}),
+            json!({"path":".","data":true,"pattern":"x","replacement":"y"}),
+            json!({"path":".","data":true,"glob":["*"]}),
+            json!({"path":".","data":true,"expect":0}),
+            json!({"path":".","data":true,"dry_run":true}),
+        ] {
+            if args.get("changes").is_none() {
+                args["changes"] = changes.clone();
+            }
+            let result = editor.replace(serde_json::from_value(args).unwrap());
+            assert!(result.is_error);
+            assert!(!path.exists());
+        }
+        assert!(
+            serde_json::from_value::<ReplaceRequest>(json!({
+                "path":".","data":true,"changes":null,"pattern":"x","replacement":"y"
+            }))
+            .is_err()
+        );
     }
 
     #[test]

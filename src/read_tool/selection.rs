@@ -1,12 +1,17 @@
 //! Text-only Code Mode selections. Chunking is independent of the display budget.
 use super::{BatchReadEntry, ReadRequest, batch, data};
 use crate::budget::{READ_TOKEN_BUDGET_ENV, estimate_tokens, tool_token_budget};
+use crate::encoding::{ByteSource, EncodingDecision, validate_source_encoding};
+use crate::file_snapshot::{CaptureDisposition, CaptureFailure, capture_classify};
 use crate::model::{DATA_BYTES, ToolContent, ToolResponse, json_len};
+use crate::path_codec::PathRecord;
 use crate::paths::{display_path, local_target, parse_input_path};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(untagged, deny_unknown_fields)]
@@ -56,6 +61,11 @@ pub(super) fn read(mut request: ReadRequest, select: Vec<ReadSelection>) -> Tool
         }
         return ToolResponse::error("Cursor is outside the selection.");
     }
+    // Eligibility is determined by the original selection, before a transport
+    // cursor narrows its first row. All hit windows have an explicit limit.
+    let resume_full_file = cursor.line.is_some()
+        && entries[cursor.index].offset.unwrap_or(1) == 1
+        && entries[cursor.index].limit.is_none();
     if let Some(line) = cursor.line {
         let entry = &mut entries[cursor.index];
         let start = entry.offset.unwrap_or(1);
@@ -66,7 +76,7 @@ pub(super) fn read(mut request: ReadRequest, select: Vec<ReadSelection>) -> Tool
         entry.offset = Some(line);
     }
     if request.data {
-        structured(request, entries, cursor.index)
+        structured(request, entries, cursor.index, resume_full_file)
     } else {
         display(entries, cursor.index)
     }
@@ -171,10 +181,68 @@ fn resolve(
     Ok(entries.into_iter().map(|(_, e)| e).collect())
 }
 
+// Decode and fingerprint the same immutable capture. Hashing the live path
+// after a separate read could label stale text with a newer version.
+fn read_versioned(path: &Path, display: &str, request: &ReadRequest) -> Result<Value, String> {
+    let encoding = request.encoding.as_deref();
+    let candidate = PathRecord::without_metadata(path, path);
+    let io_error = |e| crate::paths::io_error_message(path, &e);
+    let snapshot = match capture_classify(&candidate, encoding, None, None) {
+        Ok(CaptureDisposition::Searchable(snapshot)) => snapshot,
+        Ok(CaptureDisposition::BinarySkipped(_)) => return Err("A text file is required.".into()),
+        Ok(CaptureDisposition::FileChanged) => {
+            return Err(format!("{display} changed while reading."));
+        }
+        Ok(CaptureDisposition::EncodingRejected { rejection, .. })
+        | Err(CaptureFailure::InvalidEncoding(rejection)) => return Err(rejection.message(display)),
+        Err(CaptureFailure::Io(e) | CaptureFailure::Snapshot(e)) => return Err(io_error(e)),
+        Err(CaptureFailure::Cancelled | CaptureFailure::EpochRetired) => {
+            return Err("Reading the file was interrupted.".into());
+        }
+    };
+    let source = ByteSource::Snapshot(&snapshot);
+    let validated = match validate_source_encoding(source, encoding).map_err(io_error)? {
+        EncodingDecision::Text(v) => v,
+        EncodingDecision::Binary => return Err("A text file is required.".into()),
+        EncodingDecision::Rejected(e) => return Err(e.message(display)),
+    };
+    let mut reader = BufReader::new(validated.open_source_reader(source).map_err(io_error)?);
+    let offset = request.offset.unwrap_or(1);
+    for _ in 1..offset {
+        if reader.skip_until(b'\n').map_err(io_error)? == 0 {
+            return Err("The file no longer contains the requested continuation.".into());
+        }
+    }
+    let mut bytes = Vec::new();
+    reader
+        .take(DATA_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io_error)?;
+    let next = if bytes.len() > DATA_BYTES {
+        let Some(last) = bytes[..DATA_BYTES].iter().rposition(|&c| c == b'\n') else {
+            return Err("A text line exceeds 1 MiB.".into());
+        };
+        bytes.truncate(last + 1);
+        Some(offset + bytes.iter().filter(|&&c| c == b'\n').count())
+    } else {
+        None
+    };
+    let text =
+        String::from_utf8(bytes).map_err(|_| validated.malformed_rejection().message(display))?;
+    let revision = crate::revision::snapshot_revision(&snapshot).map_err(io_error)?;
+    let mut row = json!({
+        "path":display, "encoding":validated.detected.source_encoding.unwrap_or("utf-8"),
+        "offset":offset, "totalLines":validated.total_lines, "nextOffset":next, "revision":revision
+    });
+    row["text"] = Value::String(text);
+    Ok(row)
+}
+
 fn structured(
     mut request: ReadRequest,
     entries: Vec<BatchReadEntry>,
     start: usize,
+    resume_full_file: bool,
 ) -> ToolResponse {
     // Reserve response envelope and the longest possible cursor (two usize fields).
     let mut remaining = DATA_BYTES - 128;
@@ -186,6 +254,16 @@ fn structured(
         request.encoding = e.encoding;
         let path = parse_input_path(&e.path);
         let mut response = match std::fs::metadata(&path) {
+            Ok(metadata)
+                if metadata.is_file()
+                    && e.limit.is_none()
+                    && (e.offset.unwrap_or(1) == 1 || (index == start && resume_full_file)) =>
+            {
+                match read_versioned(&path, &e.path, &request) {
+                    Ok(row) => ToolResponse::data(row),
+                    Err(reason) => ToolResponse::error(reason),
+                }
+            }
             Ok(metadata) if metadata.is_file() => data::read(&path, &e.path, &request),
             Ok(_) => ToolResponse::error(format!("Not a regular text file: {}", e.path)),
             Err(err) => ToolResponse::error(crate::paths::io_error_message(&path, &err)),
@@ -416,6 +494,54 @@ mod tests {
         assert!(joined == line.repeat(13));
         assert_eq!(b["files"][1]["text"], "other");
         assert!(b.get("nextCursor").is_none());
+    }
+
+    #[test]
+    fn versions_are_for_raw_whole_files_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = display_path(&dir.path().join("lines.txt"));
+        let raw = b"\xef\xbb\xbfalpha\r\nbeta\r\n";
+        fs::write(&path, raw).unwrap();
+        let out = run(json!({"data":true,"select":[
+            path, {"path":path,"offset":2}, {"path":path,"limit":1},
+            {"path":path,"line":1,"endLine":2}
+        ]}))
+        .data
+        .unwrap();
+        let rows = out["files"].as_array().unwrap();
+        assert_eq!(rows[0]["revision"], crate::revision::revision(raw));
+        assert_eq!(rows[0]["text"], "alpha\r\nbeta\r\n");
+        assert_eq!(rows[3]["text"], rows[0]["text"]);
+        assert!(rows[1..].iter().all(|row| row.get("revision").is_none()));
+    }
+
+    #[test]
+    fn full_file_pages_expose_same_size_edits_between_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = display_path(&dir.path().join("big.txt"));
+        let mut body = format!("{}\n", "x".repeat(60_000)).repeat(20);
+        fs::write(&path, &body).unwrap();
+        let mut args = json!({"data":true, "select":[path]});
+        let first = run(args.clone()).data.unwrap();
+        args["cursor"] = first["nextCursor"].clone();
+        let second = run(args.clone()).data.unwrap();
+        assert_eq!(
+            first["files"][0]["revision"],
+            crate::revision::revision(body.as_bytes())
+        );
+        assert_eq!(
+            second["files"][0]["revision"],
+            first["files"][0]["revision"]
+        );
+        assert!(second["files"][0]["nextOffset"].is_null());
+        body.replace_range(0..1, "y");
+        fs::write(&path, &body).unwrap();
+        let changed = run(args).data.unwrap();
+        assert_ne!(
+            changed["files"][0]["revision"],
+            first["files"][0]["revision"]
+        );
+        assert_eq!(changed["files"][0]["text"], second["files"][0]["text"]);
     }
 
     #[test]

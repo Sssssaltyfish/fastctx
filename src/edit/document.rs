@@ -3,7 +3,6 @@
 use crate::control::transaction;
 use crate::encoding::{EncodingDecision, ValidatedFileEncoding};
 use crate::paths::{display_path, io_error_message, missing_file_message, parse_input_path};
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -219,7 +218,38 @@ impl TextDocument {
     }
 
     pub(crate) fn revision(&self) -> String {
-        hex::encode(Sha256::digest(&self.raw))
+        crate::revision::revision(&self.raw)
+    }
+
+    /// A full read returns the original line endings but omits the BOM. Keep
+    /// mixed endings verbatim, and accept LF input for a uniform CRLF file.
+    /// Never add or strip the caller's final newline.
+    pub(super) fn encode_full_text(&self, text: &str) -> Result<Vec<u8>, String> {
+        let endings = &self.source_line_endings;
+        let crlf = endings
+            .crlf_bits
+            .iter()
+            .map(|bits| bits.count_ones() as usize)
+            .sum::<usize>();
+        let body = if crlf == 0 || crlf == endings.len {
+            self.encode_for_target(&text.replace("\r\n", "\n"))?
+        } else {
+            self.validated.encode_fragment(text).ok_or_else(|| {
+                format!(
+                    "Cannot encode {} as {}.",
+                    self.display_path(),
+                    self.encoding_label()
+                )
+            })?
+        };
+        let bom_len = self.validated.editable_raw_start();
+        if bom_len == 0 {
+            return Ok(body);
+        }
+        let mut bytes = Vec::with_capacity(bom_len + body.len());
+        bytes.extend_from_slice(&self.raw[..bom_len]);
+        bytes.extend_from_slice(&body);
+        Ok(bytes)
     }
 
     /// Commits one frozen snapshot if and only if the target still equals B0.

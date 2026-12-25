@@ -5,9 +5,9 @@ import assert from 'node:assert/strict'
 
 const [label,...jobs]=process.argv.slice(2)
 assert.match(label,/^[a-z0-9-]+$/)
-assert.ok(jobs.length && jobs.every(j=>/^(ledger|routes|trace)-(none|old|core|text|full)$/.test(j)))
+assert.ok(jobs.length && jobs.every(j=>/^(ledger|routes|trace|audit)-(none|old|core|text|full|rules|write|edit|jq)$/.test(j)))
 const path=fileURLToPath(new URL('session.mjs',import.meta.url))
-const file=job=>'ptc3-'+label+'-'+job+'.log'
+const file=job=>(process.env.PTC_STUDY==='4'?'ptc4-':'ptc3-')+label+'-'+job+'.log'
 async function run(job){
   const [suite,variant]=job.split('-')
   const fd=openSync(file(job),'wx')
@@ -18,6 +18,6 @@ async function run(job){
     if(code!==0)process.exitCode=1
   }finally{closeSync(fd)}
 }
-await Promise.all(Array.from({length:Math.min(jobs.length,2)},async()=>{
+await Promise.all(Array.from({length:Math.min(jobs.length,process.env.PTC_JOBS==='3'?3:2)},async()=>{
   while(jobs.length && !process.exitCode)await run(jobs.shift())
 }))

@@ -29,6 +29,7 @@ pub(crate) mod process_policy;
 mod ptc_display;
 pub mod read_tool;
 pub(crate) mod render_plan;
+mod revision;
 pub(crate) mod runtime;
 pub(crate) mod search_parallelism;
 pub(crate) mod search_text;

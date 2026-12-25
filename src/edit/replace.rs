@@ -53,6 +53,31 @@ pub(super) fn replace(
     request: ReplaceRequest,
     max_file_size_mib: u64,
 ) -> ToolResponse {
+    if let Some(changes) = request.changes {
+        if changes.is_empty()
+            || request.path != "."
+            || !request.data
+            || request.pattern.is_some()
+            || request.replacement.is_some()
+            || request.edits.is_some()
+            || request.paths.is_some()
+            || request.glob.is_some()
+            || request.literal.is_some()
+            || request.literal_replacement.is_some()
+            || request.case_insensitive.is_some()
+            || request.dot_all.is_some()
+            || request.max_replacements.is_some()
+            || request.expect.is_some()
+            || request.dry_run.is_some()
+            || request.encoding.is_some()
+            || request.fallback_encoding.is_some()
+        {
+            return ToolResponse::error(
+                "Use only a nonempty changes list, path '.' and structured output for whole-file writes.",
+            );
+        }
+        return super::write::write_files(editor, changes, max_file_size_mib);
+    }
     let budget = match edit_token_budget() {
         Ok(budget) => budget,
         Err(error) => return ToolResponse::error(error),
@@ -260,7 +285,7 @@ pub(super) fn replace(
         {
             // Later rules depend on the failed step. A partial count cannot
             // establish that the whole request is within the caller's limit.
-            if single_file || request.max_replacements.is_some() {
+            if single_file || request.max_replacements.is_some() || request.expect.is_some() {
                 return ToolResponse::error(message);
             }
             planning_failures.push(Issue {
@@ -291,6 +316,21 @@ pub(super) fn replace(
         });
     }
 
+    if let Some(expected) = request.expect {
+        if !planning_failures.is_empty() || !skipped.is_empty() || unreachable.total != 0 {
+            return ToolResponse::error(format!(
+                "Cannot verify expect={expected}: {} failed, {} skipped, {} unreachable. Nothing was written.",
+                planning_failures.len(),
+                skipped.len(),
+                unreachable.total
+            ));
+        }
+        if total_matches != expected {
+            return ToolResponse::error(format!(
+                "Found {total_matches} matches, expected {expected}. Nothing was written."
+            ));
+        }
+    }
     if let Some(maximum) = request.max_replacements
         && total_matches > maximum
     {
@@ -646,7 +686,11 @@ fn process_replacement(
     let mut raw_cursor = document.raw_offset_cursor()?;
     for captures in captures {
         let matched = captures.get(0).expect("every capture set has group zero");
-        let expanded = expand(&captures, edit.replacement);
+        let expanded = if edit.literal_replacement {
+            std::borrow::Cow::Borrowed(edit.replacement)
+        } else {
+            std::borrow::Cow::Owned(expand(&captures, edit.replacement))
+        };
         if matched.start() == matched.end() && expanded.is_empty() {
             continue;
         }
@@ -756,6 +800,7 @@ fn open_candidate(
 struct CompiledEdit<'a> {
     regex: Regex,
     replacement: &'a str,
+    literal_replacement: bool,
     glob: Option<PathGlobFilter>,
 }
 
@@ -788,11 +833,12 @@ fn compile_edit<'a>(
                 .to_string(),
         );
     }
-    let pattern = if edit
+    let literal = edit
         .and_then(|e| e.literal)
         .or(request.literal)
-        .unwrap_or(false)
-    {
+        .unwrap_or(false);
+    let literal_replacement = literal && request.literal_replacement.unwrap_or(false);
+    let pattern = if literal {
         regex::escape(pattern)
     } else {
         pattern.to_string()
@@ -811,13 +857,19 @@ fn compile_edit<'a>(
             "Invalid regex pattern: {error}\nNote: Rust regex syntax — no lookaround or backreferences; escape literal braces."
         )
     })?;
-    if hir.properties().minimum_len() == Some(0) && request.max_replacements.is_none() {
+    if hir.properties().minimum_len() == Some(0)
+        && request.max_replacements.is_none()
+        && request.expect.is_none()
+    {
         return Err("This pattern can match empty (zero-width) and would insert at every position. Set max_replacements to cap the blast radius, then retry.".to_string());
     }
-    validate_replacement_references(&regex, replacement)?;
+    if !literal_replacement {
+        validate_replacement_references(&regex, replacement)?;
+    }
     Ok(CompiledEdit {
         regex,
         replacement,
+        literal_replacement,
         glob: build_glob(edit.and_then(|e| e.glob.as_ref()))?,
     })
 }
