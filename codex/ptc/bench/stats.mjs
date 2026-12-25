@@ -66,13 +66,20 @@ for(const log of readdirSync('.')){
   const operations=by('item/completed').filter(e=>e[2]==='mcpToolCall')
   const selects=operations.flatMap(e=>e[7]?.select??[])
   const calls=pattern=>exec.filter(x=>pattern.test(x.code)).length
+  const uses=pattern=>exec.reduce((sum,x)=>sum+(x.code.match(pattern)??[]).length,0)
   const row={block,suite,variant,passed,checks:v.map(x=>x.pass).join('/'),first:u[0][3].inputTokens,miss:I-C,cached:C,write:W,output:O,usd,requests:u.length,exec:exec.length,toolKiB:+(count(o,'bytes')/1024).toFixed(2),mcp:m.length,
     displays:operations.filter(e=>e[7]?.readable).length,
     patterns:selects.filter(s=>typeof s==='string'&&/[?*[{]/.test(s)).length,
     hitReads:selects.filter(s=>typeof s==='object'&&s.line).length,
     groupedResults:m.filter(x=>x.captures).length,
-    groupsUsed:calls(/\.groups\b/),
+    // Ignore array spreads such as [...groups.values()] in generated patches.
+    groupsUsed:calls(/(?<!\.)\.groups\b/),
     runExec:calls(/(?<![\w.])run(?:_text)?\s*\(/),
+    run:uses(/(?<![\w.])run\s*\(/g),runText:uses(/(?<![\w.])run_text\s*\(/g),
+    rawCommand:uses(/tools\.exec_command\s*\(/g),wrapper:calls(/store\(.{0,130}exec_command/),
+    readText:operations.filter(e=>e[4]==='inspect_local_file'&&e[7]?.readable).length,
+    grepText:operations.filter(e=>e[4]==='grep'&&e[7]?.readable).length,
+    globText:operations.filter(e=>e[4]==='glob'&&e[7]?.readable).length,
     shell:by('item/completed').filter(e=>e[2]==='commandExecution').length,
     scriptErrors:o.filter(x=>x.body.startsWith('Script failed')).length,
     mcpErrors:m.filter(x=>x.status!=='completed'||x.isError).length,
