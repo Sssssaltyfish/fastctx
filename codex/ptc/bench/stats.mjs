@@ -82,7 +82,7 @@ function study10Metrics(row,fast,items,exec,uses){
     wrapper:exec.filter(x=>wrapper.test(x.code)).length,firstWrapper:+wrapper.test(exec[0]?.code??''),
     runWrapper:exec.filter(x=>runWrapper.test(x.code)).length,
     evalLoad:uses(/\beval\s*\(\s*load\s*\(/g),
-    nodeInline:matching(/\bnode(?:\.exe)?\s+(?:--no-warnings\s+)*(?:--input-type\b|--eval\b|--print\b|-[ep]\b|-(?=\s|$|['"])|<<)|\|\s*node(?:\.exe)?\b/i),
+    nodeInline:matching(/\bnode(?:\.exe)?\s+(?:--(?:no-warnings|disable-warning=\S+)\s+)*(?:--input-type\b|--eval\b|--print\b|-[ep]\b|-(?=\s|$|['"])|<<)|\|\s*node(?:\.exe)?\b/i),
     nodeTempFile:matching(/\bnode(?:\.exe)?\s+(?:--\S+\s+)*['"]?(?:[^;\n]*?(?:[\\/]temp[\\/]|[\\/]tmp[\\/]|[$%]TEMP|[$]env:TEMP)|\.?[/\\]?\.?(?:temp|tmp))[^;\n]*?\.[cm]?js\b/i),
     nodeFS:matching(/\b(?:readFileSync|writeFileSync|appendFileSync|readdirSync|globSync)\b/),
   })
