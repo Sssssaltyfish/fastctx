@@ -18,7 +18,8 @@ for(const [p,s] of Object.entries({
   'large.txt':'word 123\n'.repeat(130000)
 }))writeFileSync(join(cwd,p),s)
 const exe=resolve(process.env.PTC_FASTCTX)
-const child=spawn(exe,['serve'],{cwd,windowsHide:true,env:{...process.env,HOME:root,USERPROFILE:root,
+const shell=process.argv.includes('--fastshell')
+const child=spawn(exe,shell?['serve','--enable-shell']:['serve'],{cwd,windowsHide:true,env:{...process.env,HOME:root,USERPROFILE:root,
   FASTCTX_STANDALONE:'1',FASTCTX_PTC:'1',FASTCTX_STRUCTURED:'1',FASTCTX_READ_TOKEN_BUDGET:'220'}})
 const pending=new Map()
 child.stderr.on('data',d=>process.stderr.write(d))
@@ -40,7 +41,7 @@ try{
   await rpc('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'ptc-verify',version:'1'}})
   send({method:'notifications/initialized'})
   const tools={}
-  for(const name of ['glob','grep','inspect_local_file','replace'])
+  for(const name of ['glob','grep','inspect_local_file','replace',...(shell?['run']:[])])
     tools['mcp__fastctx__'+name]=args=>rpc('tools/call',{name,arguments:args})
   const emitted=[]
   const g={tools,ALL_TOOLS:Object.keys(tools).map(name=>({name})),text:s=>emitted.push(s)}
@@ -74,6 +75,23 @@ try{
     const h={tools,ALL_TOOLS:Object.keys(tools).map(name=>({name})),text:s=>emitted.push(s)}
     runInNewContext(prelude(cwd,variant),h)
     return h
+  }
+  if(shell){
+    const h=fresh('fastshell')
+    assert.equal(h.ALL_TOOLS.length,0)
+    assert.equal(Object.keys(h.tools).length,0)
+    const r=await h.run('[[ -n $BASH_VERSION && -f a.ts ]] || exit 1; echo "引号 $((3+4))" | tail -1; echo err >&2; exit 17',{cwd:'src'})
+    assert.equal(r.exitCode,17,JSON.stringify(r))
+    assert.equal(r.stdout.trim(),'引号 7')
+    assert.equal(r.stderr.trim(),'err')
+    assert.equal(r.truncated,false)
+    assert.equal(r.timedOut,false)
+    assert.equal(await h.run_text('echo OUT; echo ERR >&2; exit 13',{cwd}),undefined)
+    const display=emitted.splice(0).join('')
+    for(const part of ['OUT','ERR','13'])assert.ok(display.includes(part),display)
+    assert.equal((await h.run('sleep 5',{timeoutMs:250})).timedOut,true)
+    await assert.rejects(h.run('echo x',{yieldMs:100}),/Unknown run option/)
+    console.log('FastCtx shell passed',r.stdout.trim(),display)
   }
   const next=fresh('write')
   const [snapshot]=await next.read('src/b.ts')

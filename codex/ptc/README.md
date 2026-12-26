@@ -25,7 +25,7 @@ text({exitCode, output})
 * Structured reads collect transport pages internally. Single lines and individual search rows must fit the 1 MiB data envelope. A readable selection reports a cursor when it hits the configured FastCtx budget. Repeat the original call with that cursor and the same arguments. The selection is resolved again on every page, so a concurrently changing tree can shift the result.
 * In content mode, groups contains capture groups 1 through N in order, with null for an unmatched group. A line reports the first match. Use onlyMatching for each occurrence. Multiline results also carry occurrence-specific captures.
 * `replace` takes a file, a directory with an optional glob filter, or an exact list of files rooted in the working directory. Ordered rules, dry run and replacement limits use the existing backend. No callback editor is installed.
-* The four file `_text` functions use FastCtx's own readable path. The `FASTCTX_PTC=1` opt-in shortens workspace paths and omits redundant successful completion notes for inspection. Truncation, errors and skip reports remain visible. Command helpers use the built-in `tools.exec_command` with the host's timeout and output semantics. Continue a live session with `tools.write_stdin`.
+* The four file `_text` functions use FastCtx's own readable path. The `FASTCTX_PTC=1` opt-in shortens workspace paths and omits redundant successful completion notes for inspection. Truncation, errors and skip reports remain visible. Except in `fastshell`, command helpers use the built-in `tools.exec_command` with the host's timeout and output semantics. Continue a live session with `tools.write_stdin`.
 
 ## Batch changes and optional jq
 
@@ -214,4 +214,41 @@ node "$bench/batch.mjs" x1 audit-jq audit-neutral trace-neutral trace-jq ledger-
 node "$bench/batch.mjs" x1 ledger-bash ledger-short trace-short trace-bash audit-bash audit-short
 node "$bench/batch.mjs" x1 audit-named trace-named
 node "$bench/stats.mjs" --study6
+```
+
+### Compact declarations and FastCtx Bash
+
+Study 7 uses three presets. The `named` control retains explicit signatures.
+`compact` uses [compact.md](compact.md) with one shared explanation for five
+`_text` names, inline options and the original PowerShell binding. `fastshell`
+changes just the command contract and implementation in that preset.
+Use `guideFor("fastshell")` to render the complete declaration.
+
+Start FastCtx with `serve --enable-shell`, `FASTCTX_STRUCTURED=1` and
+`FASTCTX_PTC=1`. Include only `run` alongside the four file tools in the
+deferred allowlist. The bridge captures these five bindings before hiding
+their original names. Keep the usual tool approval policy for `run`.
+The benchmark sets `FASTCTX_BASH` to Git for Windows and allows up to 300 s
+for the MCP response. Raw `tools.exec_command` and the jq adapter are unchanged.
+
+```js
+const {stdout,stderr,exitCode,timedOut,truncated}=await run("git diff --stat")
+text({exitCode,stdout,stderr,timedOut,truncated})
+await run_text("set -o pipefail; node --test | tail -12",{cwd:".",timeoutMs:60000})
+```
+
+Both functions run noninteractive foreground Bash without login or rc files.
+The default timeout is 120 s and the maximum is 240 s. Timeout terminates the
+process tree. There is no live session ID. `run_text` prints merged, budgeted
+output and exit status. `run` returns separate streams (up to 1 MiB each).
+Both accept absolute and session-relative directories and an optional encoding.
+
+```powershell
+$env:FASTCTX_BASH = 'C:/Program Files/Git/bin/bash.exe'
+node "$bench/verify.mjs" --fastshell
+$env:PTC_STUDY = '7'
+$env:PTC_JOBS = '3'
+node "$bench/batch.mjs" a1 trace-fastshell trace-compact trace-named
+node "$bench/batch.mjs" a1 ledger-compact ledger-named ledger-fastshell audit-named audit-fastshell audit-compact
+node "$bench/stats.mjs" --study7
 ```

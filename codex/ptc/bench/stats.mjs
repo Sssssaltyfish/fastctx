@@ -5,7 +5,8 @@ import {guideFor} from './wire.mjs'
 const read=f=>readFileSync(f,'utf8')
 const rows=f=>existsSync(f)?read(f).trim().split('\n').filter(Boolean).map(s=>JSON.parse(s)):[]
 const progress=process.argv.includes('--progress')
-const sixth=process.argv.includes('--study6'),fifth=sixth||process.argv.includes('--study5'), fourth=fifth||process.argv.includes('--study4')
+const seventh=process.argv.includes('--study7')
+const sixth=seventh||process.argv.includes('--study6'),fifth=sixth||process.argv.includes('--study5'), fourth=fifth||process.argv.includes('--study4')
 const variants=['none','old','core','text','full']
 const expected={trace:[4],ledger:[38,49],routes:[50,72]}
 const arms={audit:['none','write','jq'],routes:['write','edit','jq'],ledger:['rules','write'],trace:['write']}
@@ -24,11 +25,12 @@ if(sixth){
     else {delete expected[suite];delete arms[suite]}
   }
   for(const suite of ['trace','audit'])arms[suite].push('named')
+  if(seventh)for(const suite of Object.keys(expected))arms[suite]=['named','compact','fastshell']
 }
 const all=[],failed=[]
 const count=(a,k)=>a.reduce((n,r)=>n+r[k],0)
 for(const log of readdirSync('.')){
-  const tag=log.match(sixth?/^ptc6-([a-z0-9]+)-(trace|ledger|audit)-(jq|neutral|short|bash|named)\.log$/:fifth?/^ptc5-([a-z0-9]+)-(trace|routes|ledger|audit|large|search)-(none|pre|upstream|jq|write|rg)\.log$/:fourth?/^ptc4-([a-z0-9]+)-(trace|routes|ledger|audit)-(none|rules|write|edit|jq)\.log$/:/^ptc3-([a-z0-9]+)-(trace|routes|ledger)-(none|old|core|text|full)\.log$/)
+  const tag=log.match(seventh?/^ptc7-([a-z0-9]+)-(trace|ledger|audit)-(named|compact|fastshell)\.log$/:sixth?/^ptc6-([a-z0-9]+)-(trace|ledger|audit)-(jq|neutral|short|bash|named)\.log$/:fifth?/^ptc5-([a-z0-9]+)-(trace|routes|ledger|audit|large|search)-(none|pre|upstream|jq|write|rg)\.log$/:fourth?/^ptc4-([a-z0-9]+)-(trace|routes|ledger|audit)-(none|rules|write|edit|jq)\.log$/:/^ptc3-([a-z0-9]+)-(trace|routes|ledger)-(none|old|core|text|full)\.log$/)
   if(!tag)continue
   const [,block,suite,variant]=tag
   const folder=read(log).split(/\s/)[0]
@@ -127,6 +129,13 @@ for(const log of readdirSync('.')){
     bashFailures:o.filter(x=>x.body.includes('NtCreateDirectoryObject')&&x.body.includes('0xC0000022')).length,
     jqInvocations:uses(/(?<![\w.])jq\s*\(/g)
   })
+  if(seventh){
+    const bash=m.filter(x=>x.tool==='run')
+    if(variant!=='fastshell')assert.equal(bash.length,0)
+    Object.assign(row,{bashCalls:bash.length,bashText:bash.filter(x=>x.readable).length,
+      bashErrors:bash.filter(x=>x.status!=='completed'||x.isError).length,
+      firstWrapper:+/store\(.{0,130}exec_command/.test(exec[0]?.code??'')})
+  }
   all.push(row)
   console.log(block,suite,variant,passed?'ok':'FAIL',row.checks,row.usd,row.requests,row.displays,row.patterns,row.runExec,row.scriptErrors)
 }
@@ -140,7 +149,7 @@ for(const suite of Object.keys(expected)){
   }
 }
 const csv=rows=>[Object.keys(rows[0]),...rows.map(r=>Object.values(r))].map(r=>r.join(',')).join('\n')+'\n'
-const prefix=sixth?'ptc6-':fifth?'ptc5-':fourth?'ptc4-':'ptc3-'
+const prefix=seventh?'ptc7-':sixth?'ptc6-':fifth?'ptc5-':fourth?'ptc4-':'ptc3-'
 writeFileSync(prefix+'results.csv',csv(all))
 if(failed.length)writeFileSync(prefix+'incomplete.csv',csv(failed))
 const summary=[]

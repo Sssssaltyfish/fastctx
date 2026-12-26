@@ -27,13 +27,14 @@ const cli=join(process.env.USERPROFILE,'.cargo','bin','openai-codex.exe').replac
 const host=process.env.CODE_MODE_HOST
 assert.ok(existsSync(cli)&&existsSync(host),'need openai-codex and CODE_MODE_HOST')
 const upstream=variant==='upstream',pre=variant!=='none'&&!upstream, lab=catalog?'catalog':'bench'
-assert.ok(['none','pre','old','core','text','full','rules','write','edit','jq','rg','upstream','neutral','short','bash','named'].includes(variant))
+const fastshell=variant==='fastshell'
+assert.ok(['none','pre','old','core','text','full','rules','write','edit','jq','rg','upstream','neutral','short','bash','named','compact','fastshell'].includes(variant))
 const exe=upstream?join(process.env.USERPROFILE,'.fastctx','bin','fastctx.exe'):['pre','old'].includes(variant)?process.env.OLD_FASTCTX:process.env.PTC_FASTCTX
 if(upstream)delete tmp.FASTCTX_LAZY_SHARED
 if(pre)assert.ok(existsSync(exe),'missing FastCtx binary')
 if(pre&&!['pre','old'].includes(variant))tmp.FASTCTX_PTC='1'
 tmp.FASTCTX_BASH='C:/Program Files/Git/bin/bash.exe'
-if(variant==='bash')assert.ok(existsSync(tmp.FASTCTX_BASH),'Git Bash not installed')
+if(fastshell||variant==='bash')assert.ok(existsSync(tmp.FASTCTX_BASH),'Git Bash not installed')
 const task=tasks[0]
 console.log(basename(root),task)
 for(const dir of [profile,join(home,'.fastctx'),tmp.LOCALAPPDATA,tmp.APPDATA,cwd,join(cwd,'src'),join(cwd,'test')])mkdirSync(dir,{recursive:true})
@@ -71,7 +72,7 @@ if(upstream){
 let provider=readFileSync(join(process.env.USERPROFILE,'.codex','openai-codex.config.toml'),'utf8').split('[agents.')[0].replace('"xhigh"','"medium"')
 let local,summary
 const localKey=randomUUID()
-const pendingReplace=new Set()
+const pendingReview=new Set()
 const endpoint=new URL(provider.match(/^base_url\s*=\s*"([^"]+)"/m)[1].replace(/\/$/,'')+'/responses')
 assert.equal(endpoint.protocol,'https:')
 assert.ok(process.env.CPA_API_KEY)
@@ -88,7 +89,7 @@ assert.ok(process.env.CPA_API_KEY)
   // Forward to the configured provider unchanged. Never substitute a local decision.
   const mainHeader=body.input.some(x=>['developer','system'].includes(x.role)&&Array.isArray(x.content)&&x.content.some(b=>b.text?.includes('- mcp__fastctx: Local-file tools: inspect')))
   if((timing||shellProbe)&&!mainHeader){res.writeHead(400).end('Read-only probe does not handle reviews');return}
-  if(!catalog&&!mainHeader&&pendingReplace.size&&!(upstream&&JSON.stringify(body.tools).includes('mcp__fastctx'))){
+  if(!catalog&&!mainHeader&&pendingReview.size&&!(upstream&&JSON.stringify(body.tools).includes('mcp__fastctx'))){
     log('auxiliary',body.model)
     return forward(body,endpoint,process.env.CPA_API_KEY,res,(k,v)=>log('aux-'+k,v))
   }
@@ -151,6 +152,12 @@ if(upstream){
  for(const [k,v] of Object.entries({...tmp,FASTCTX_TOKEN_BUDGET:'54000',FASTCTX_GREP_TOKEN_BUDGET:'10800',FASTCTX_GLOB_TOKEN_BUDGET:'5400',FASTCTX_RUN_TOKEN_BUDGET:'10800',FASTCTX_JOB_OUTPUT_TOKEN_BUDGET:'5400'}))settings['mcp_servers.fastctx.env.'+k]=v
 }else if(variant!=='none'){
  Object.assign(settings,{'mcp_servers.fastctx.command':exe,'mcp_servers.fastctx.args':['serve'],'mcp_servers.fastctx.enabled_tools':['glob','grep','inspect_local_file','replace'],'mcp_servers.fastctx.omit_tools_from':['direct'],'mcp_servers.fastctx.startup_timeout_sec':30,'mcp_servers.fastctx.tools.replace.approval_mode':'prompt'})
+ if(fastshell){
+   settings['mcp_servers.fastctx.args'].push('--enable-shell')
+   settings['mcp_servers.fastctx.enabled_tools'].push('run')
+   settings['mcp_servers.fastctx.tools.run.approval_mode']='prompt'
+   settings['mcp_servers.fastctx.tool_timeout_sec']=300
+ }
  for(const [k,v] of Object.entries({...tmp,FASTCTX_STRUCTURED:'1'}))settings['mcp_servers.fastctx.env.'+k]=v
 }
 for(const [k,v] of Object.entries(settings))params.push('-c',k+'='+JSON.stringify(v))
@@ -183,9 +190,9 @@ createInterface({input:server.stdout}).on('line',line=>{
  if(m.method==='turn/completed'&&p.threadId===threadId){completed=p.turn.status==='completed';log('turn',p.turn.status,p.turn.error?.message?.slice(0,300));done?.()}
  if(m.method==='item/started'||m.method==='item/completed'){
   const a=p.item
-  if(a.type==='mcpToolCall'&&a.server==='fastctx'&&a.tool==='replace'){
-   if(m.method==='item/started')pendingReplace.add(a.id)
-   else pendingReplace.delete(a.id)
+  if(a.type==='mcpToolCall'&&a.server==='fastctx'&&(a.tool==='replace'||(fastshell&&a.tool==='run'))){
+   if(m.method==='item/started')pendingReview.add(a.id)
+   else pendingReview.delete(a.id)
   }
   if(a.type==='reasoning')return
   if(m.method==='item/completed'&&a.type==='mcpToolCall')trace('mcp',{tool:a.tool,width:a.result?.structuredContent?.files?.length??a.arguments?.select?.length??a.arguments?.files?.length??a.arguments?.paths?.length??1,readable:!!a.arguments?.readable,captures:a.result?.structuredContent?.matches?.some?.(m=>!!m.groups)??false,preview:!!a.arguments?.dry_run,status:a.status,isError:!!a.result?.isError,duration:a.durationMs,jsonBytes:Buffer.byteLength(JSON.stringify(a.result?.structuredContent??null)??'')})
@@ -204,7 +211,8 @@ try{
  log('sandbox',effective.config.windows.sandbox)
  const tools=(await rpc('mcpServerStatus/list',{})).data.find(x=>x.name==='fastctx')
  log('tools',Object.keys(tools?.tools||{}))
-assert.equal(Object.keys(tools?.tools||{}).length,variant==='none'?0:4)
+assert.equal(Object.keys(tools?.tools||{}).length,variant==='none'?0:fastshell?5:4)
+if(fastshell)assert.ok(tools.tools.run.inputSchema.properties.readable)
 if(tools)assert.equal(!!tools.tools.grep.inputSchema.properties.readable,!upstream)
 const account=await rpc('account/read',{refreshToken:false})
 log('auth',account.account?.type)

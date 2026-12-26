@@ -1,7 +1,8 @@
 // Inject before each Code Mode cell. The host substitutes the session cwd and study arm.
 (() => {
   const g = globalThis, root = /*ROOT*/"", variant = /*VARIANT*/"full"
-  const enhanced = ['rules','write','edit','jq'].includes(variant)
+  const fastshell = variant === 'fastshell'
+  const enhanced = fastshell || ['rules','write','edit','jq'].includes(variant)
   const api = {}, prefix = 'mcp__fastctx__'
   for (const [name, fn] of Object.entries(g.tools))
     if (name.startsWith(prefix)) api[name.slice(prefix.length)] = fn
@@ -132,7 +133,7 @@
     })
     return changes.length ? report(await call('replace',{path:'.',changes},false)) : {count:0,fileCount:0,failed:0}
   }
-  if (variant === 'write' || variant === 'jq') g.write = write
+  if (fastshell || variant === 'write' || variant === 'jq') g.write = write
   if (variant === 'edit') g.edit = (files, transform) => write(files.flatMap(f => {
     complete(f)
     const next = transform(f.text, f.path)
@@ -140,7 +141,16 @@
     if (typeof next !== 'string') throw Error('edit callback must return a string or undefined')
     return [{...f,text:next}]
   }))
-  if (variant === 'full' || enhanced) {
+  if (fastshell) {
+    if (typeof api.run !== 'function') throw Error('Missing FastCtx run binding')
+    const run = print => async (command, {cwd, timeoutMs, encoding, ...extra} = {}) => {
+      if (Object.keys(extra).length) throw Error('Unknown run option: ' + Object.keys(extra)[0])
+      if (cwd != null && !/^(?:[a-z]:[\\/]|[\\/])/i.test(cwd)) cwd = base + cwd
+      return call('run', {command, cwd, timeout_ms:timeoutMs, encoding, login_shell:false}, print)
+    }
+    g.run = run(false)
+    g.run_text = run(true)
+  } else if (variant === 'full' || enhanced) {
     g.run = async (cmd, {cwd, maxTokens, yieldMs} = {}) => {
       const r = await g.tools.exec_command({cmd, workdir: cwd, max_output_tokens: maxTokens, yield_time_ms: yieldMs})
       if (typeof r.output !== 'string') throw Error('Unexpected command result: ' + JSON.stringify(r))

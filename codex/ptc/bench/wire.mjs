@@ -1,6 +1,12 @@
 import {readFileSync} from 'node:fs'
 import https from 'node:https'
 export function guideFor(variant){
+  if(['compact','fastshell'].includes(variant)){
+    const shell=variant==='fastshell'
+      ? '// Git Bash, noninteractive.\ndeclare function run(command:string,o?:{cwd?:string,timeoutMs?:number,encoding?:string}):Promise<{stdout:string,stderr:string,exitCode:number,timedOut:boolean,truncated:boolean}>'
+      : '// PowerShell. Live sessionId for tools.write_stdin.\ndeclare function run(command:string,o?:{cwd?:string,maxTokens?:number,yieldMs?:number}):Promise<{output:string,exitCode:number|null,sessionId?:number}>'
+    return readFileSync(new URL('../compact.md',import.meta.url),'utf8').replace('{{shell}}',shell)
+  }
   if(variant==='named')return guideFor('short').replace('## Code Mode globals','## Code Mode globals\nThese async functions are available directly in every exec.')
   if(variant==='neutral')return guideFor('jq')
     .replace('Call these async functions directly in every exec.','These async functions are available in exec.')
@@ -45,7 +51,10 @@ export function strip(body,variant){
     if(item.role!=='developer'&&item.role!=='system')continue
     for(const block of item.content??[]){
       if(typeof block.text!=='string')continue
-      block.text=block.text.replace(/^- mcp__fastctx: Local-file tools: inspect \(max 32 text ranges\), search, replace\.\r?\n/gm,()=>{removed++;return ''})
+      const line=variant==='fastshell'
+        ? /^- mcp__fastctx: Local-file tools: inspect \(max 32 text ranges\), search, replace\. Bash and background jobs\.\r?\n/gm
+        : /^- mcp__fastctx: Local-file tools: inspect \(max 32 text ranges\), search, replace\.\r?\n/gm
+      block.text=block.text.replace(line,()=>{removed++;return ''})
     }
   }
   const all=JSON.stringify(body)
@@ -53,8 +62,13 @@ export function strip(body,variant){
   if(old)throw Error('Unexpected legacy surface '+old.length)
   if(removed!==expected)throw Error('Deferred lines removed '+removed)
   const header=JSON.stringify(body.input.filter(x=>['developer','system','user'].includes(x.role)))
-  const visible=name=>header.includes('declare function '+name+'(')
-  const study6=['neutral','short','bash','named'].includes(variant)
+  const compact=['compact','fastshell'].includes(variant)
+  if(compact&&(!header.includes('glob_text,grep_text,read_text,replace_text,run_text take the same arguments')||
+     !header.includes('read_text also accepts cursor?')||!header.includes('declare function run(')||
+     !header.includes(variant==='fastshell'?'// Git Bash, noninteractive.':'// PowerShell. Live sessionId')||
+     /declare function \w+_text\(|Bash and background jobs\./.test(header)))throw Error('Incorrect compact declaration')
+  const visible=name=>compact&&name.endsWith('_text')?header.includes(name):header.includes('declare function '+name+'(')
+  const study6=compact||['neutral','short','bash','named'].includes(variant)
   const extended=study6||['rules','write','edit','jq','rg'].includes(variant)
   if(visible('glob')!==!!expected||visible('read_text')!==(extended||['text','full'].includes(variant))||visible('run_text')!==(extended||variant==='full')||
     visible('write')!==(study6||['write','jq','rg'].includes(variant))||visible('edit')!==(variant==='edit')||visible('jq')!==(study6||['jq','rg'].includes(variant))||
@@ -96,7 +110,7 @@ export function forward(body,url,key,res,log,attempt=0){
         return
       }
     }
-    if(r.statusCode===200&&['4','5','6'].includes(process.env.PTC_STUDY))watchUsage(r,log)
+    if(r.statusCode===200&&['4','5','6','7'].includes(process.env.PTC_STUDY))watchUsage(r,log)
     res.writeHead(r.statusCode,{'Content-Type':r.headers['content-type']??'text/event-stream'})
     r.on('error',()=>res.destroy())
     r.pipe(res)
