@@ -1,19 +1,20 @@
 // Run in the results directory with PTC_COUNTER pointing to ptc_counter.
-// PTC_STUDY=15 selects the notify-aware study. Default: PTC14.
+// PTC_STUDY=15 or 17 selects a notify-aware study. Default: PTC14.
 // Optional: --batch=s1,s2 --variants=none,pre,lean,collect,progress,eta
 import {existsSync,readFileSync,readdirSync,writeFileSync} from 'node:fs'
 import {spawnSync} from 'node:child_process'
 import {gradeIdle} from './study15.mjs'
 import {metrics} from './usage.mjs'
+import {createHash} from 'node:crypto'
 
 function check(ok,message){if(!ok)throw Error(message)}
 const args=process.argv.slice(2)
 for(const arg of args)check(/^--(batch|variants)=[\w-]+(,[\w-]+)*$/.test(arg)||/^--report=[\w-]+$/.test(arg),'Unknown option: '+arg)
 const option=k=>args.find(s=>s.startsWith('--'+k+'='))?.split('=')[1].split(',')
 const batches=option('batch'),requested=option('variants')
-const study=process.env.PTC_STUDY??'14',fifteen=study==='15'
-check(fifteen||study==='14','Expected PTC_STUDY=14 or 15')
-const order=['none','pre','lean','collect',...(fifteen?['bg','adaptive']:['progress','eta','parallel'])]
+const study=process.env.PTC_STUDY??'14',seventeen=study==='17',fifteen=study==='15'||seventeen
+check(fifteen||study==='14','Expected PTC_STUDY=14, 15 or 17')
+const order=seventeen?(await import('./study17.mjs')).arms:['none','pre','lean','collect',...(fifteen?['bg','adaptive']:['progress','eta','parallel'])]
 const prefix='ptc'+study+'-'+(option('report')?option('report')[0]+'-':'')
 const trialPattern=new RegExp('^trial'+study+'-[a-zA-Z0-9]{6}$')
 const bgOps=['start','settle','join','cancel']
@@ -117,7 +118,12 @@ function inspect(t){
   check(trialPattern.test(dir),'无有效 trial'+study+' 目录名')
   t.dir=dir
   const events=lines(dir+'/events.jsonl'),by=k=>events.filter(x=>x[1]===k),first=k=>by(k)[0]?.[2]
-  const usage=by('usage'),turn=by('turn'),stage=by('stage'),exit=by('exit').at(-1)
+  const notifications=by('usage'),turn=by('turn'),stage=by('stage'),exit=by('exit').at(-1)
+  // A reconnect can re-emit the identical nonzero cumulative+last pair.
+  // Keep a count and still require exact reconciliation and call alignment.
+  const usage=seventeen?notifications.filter((x,i,a)=>!i||!x[3]?.totalTokens||
+    JSON.stringify(x.slice(2))!==JSON.stringify(a[i-1].slice(2))):notifications
+  if(seventeen)t.repeatedUsage=notifications.length-usage.length
   t.observed=usage.length
   t.errors=by('error').length
   t.warnings=by('warning').length
@@ -149,6 +155,15 @@ function inspect(t){
   t.tree=first('project')
   check(typeof t.tree==='string'&&t.tree.length,'缺少项目版本')
   t.guide=read(dir+'/guide.md')
+  if(seventeen){
+    check(integer(first('seed')),'缺少随机种子')
+    check(!by('telemetryError').length,'非完整的调度记录')
+    if(variant!=='none')check(first('parallel')===(variant!=='pre'),'并行设置与实验要求不符')
+    t.seed=first('seed')
+    const digest=v=>createHash('sha256').update(v).digest('hex')
+    t.promptHash=digest(read(dir+'/prompt.txt'))
+    t.declarationHash=digest(t.guide)
+  }
   check(!t.guide.includes('\0'),'声明含 NUL')
   const calls=traceFor(dir)
   if(idle){
@@ -208,13 +223,15 @@ const block=t=>t.batch+'/'+t.suite
 const paired=new Set()
 for(const suite of unique(sessions.map(t=>t.suite))){
   const trees=unique(sessions.filter(t=>t.suite===suite).map(t=>t.tree))
-  if(trees.length>1)issues.push({log:suite,reason:'存在不同项目版本，请按批次核对'})
+  if(trees.length>1&&!seventeen)issues.push({log:suite,reason:'存在不同项目版本，请按批次核对'})
 }
 for(const key of unique(attempts.map(block))){
   const items=sessions.filter(x=>block(x)===key)
   const missing=variants.filter(v=>!items.some(t=>t.variant===v))
   if(missing.length)issues.push({log:key,reason:'缺少完整组 '+missing.join(', ')})
-  const mismatch=unique(items.map(t=>t.tree)).length>1
+  const mismatch=unique(items.map(t=>t.tree)).length>1||seventeen&&(
+    unique(items.map(t=>t.promptHash)).length>1||unique(items.map(t=>t.seed)).length>1||
+    unique(items.filter(t=>!['none','pre'].includes(t.variant)).map(t=>t.declarationHash)).length>1)
   if(mismatch)issues.push({log:key,reason:'项目版本不同，排除配对'})
   if(!missing.length&&!mismatch&&variants.length>1)paired.add(key)
 }
@@ -224,7 +241,8 @@ for(const t of attempts){
   else if(t.errors)issues.push({log:t.log,reason:'已完成，期间记录 '+t.errors+' 条 error'})
 }
 
-const identity=t=>({batch:t.batch,suite:t.suite,variant:t.variant,retry:t.retry,dir:t.dir})
+const identity=t=>({batch:t.batch,suite:t.suite,variant:t.variant,retry:t.retry,dir:t.dir,
+  ...(seventeen?{seed:t.seed,promptHash:t.promptHash,declarationHash:t.declarationHash}:{})})
 const sizes=count(sessions.flatMap(t=>[t.guide,...t.calls.filter(Boolean).flatMap(c=>[c.code,...c.outputs.map(y=>y.body)])]))
 const outputRows=[]
 let cursor=0
@@ -279,7 +297,7 @@ function add(group,items,batch='',suite=''){
   }
 }
 const matched=sessions.filter(t=>paired.has(block(t)))
-const upstream=matched.filter(t=>['scheme','sqlglot'].includes(t.suite))
+const upstream=matched.filter(t=>['scheme','sqlglot','arc','chess'].includes(t.suite))
 add('upstream',upstream)
 add('paired',matched)
 add('all',sessions)
@@ -292,7 +310,8 @@ for(const suite of unique(sessions.map(t=>t.suite))){
   add('suitePaired',matched.filter(t=>t.suite===suite),'',suite)
 }
 const audit=attempts.map(t=>({...identity(t),log:t.log,status:t.status,reason:t.reason,passed:t.passed,
-  observed:t.observed,observedUSD:t.observedUSD,errors:t.errors,warnings:t.warnings}))
+  observed:t.observed,observedUSD:t.observedUSD,errors:t.errors,warnings:t.warnings,
+  ...(seventeen?{repeatedUsage:t.repeatedUsage}:{})}))
 function csv(name,rows){
   const keys=Object.keys(rows[0]??{})
   const fmt=x=>typeof x==='string'?'"'+x.replaceAll('"','""')+'"':x??''
@@ -315,6 +334,7 @@ const report=['# PTC'+study+' · 任务、等待与用量','',
   '用量格为 token / USD。沿用 PTC12 每百万普通输入 8、缓存写入 10、缓存读取 0.40、输出 40 美元的估价。总输入包含普通输入和缓存读写，总量包含输入与输出。推理属于输出。','',
   '工具返回按一次普通输入估价，调用源码按一次输出估价，均由 ptc_counter 用 o200k_base 逐条计数，已与主线程用量重叠。捎带内容随完整工具返回计一次。','',
   '纯等待包括未请求终止的 wait 和仅轮询进程的空输入 write_stdin，按源码近似分类。空等指仍运行且未给出新输出或新句柄。等待秒为调用至返回的时间，等待费用是生成该调用的整次模型请求估价，已计入总额。','']
+if(seventeen)report.push('本表只计算主模型。配对另核对提示、种子和调度组的声明。Luna 预判与端到端合计见 stats17.mjs 输出。','')
 if(fifteen)report.push('同一调用 ID 的多条返回分别计数，合计归入原调用的工具返回。以 Code Mode 的 Script 状态行为主返回，无匹配时取首条。额外返回单列，已含在工具返回中，不增加模型请求或延长调用时间。逐条记录见 '+prefix+'outputs.csv。','')
 function table(headers,rows){
   report.push('| '+headers.join(' | ')+' |','|---|'+'---:|'.repeat(headers.length-1))
@@ -336,7 +356,7 @@ function section(title,rows,label=x=>x.variant){
   if(fifteen)table(['组','额外返回条数','额外返回 token / USD','后台启动 / 结束 / 等待 / 取消','调度次数'],
     rows.map(x=>[label(x),x.extraOutputs,rate(x,'extraReturned'),bgOps.map(op=>x['bg_'+op]).join(' / '),x.schedules]))
 }
-section('上游原题配对（Scheme 与 SQLGlot）',groups.filter(x=>x.group==='upstream'))
+section(seventeen?'上游原题配对':'上游原题配对（Scheme 与 SQLGlot）',groups.filter(x=>x.group==='upstream'))
 section('配对合计（含受控任务）',groups.filter(x=>x.group==='paired'))
 if(sessions.length!==matched.length)section('全部完整会话',groups.filter(x=>x.group==='all'))
 if(unique(sessions.map(t=>t.batch)).length>1)

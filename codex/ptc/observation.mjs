@@ -52,7 +52,7 @@ function success(ev){
     return (result.exitCode??result.exit_code)===0
   }catch{return false}
 }
-export function observationBridge(up,log,{mode,samples=[],onReady,onConsume,review,strictGrace=false}){
+export function observationBridge(up,log,{mode,samples=[],onReady,onConsume,review,telemetry,ackPublisher=false,strictGrace=false}){
   const bg=['bg','adaptive'].includes(mode)?background(up,log,onReady,onConsume):null
   const progress=['progress','eta'].includes(mode)
   if(!bg&&!progress&&mode!=='collect')throw Error('invalid observation mode')
@@ -60,6 +60,13 @@ export function observationBridge(up,log,{mode,samples=[],onReady,onConsume,revi
   if(review&&(!bg||typeof review.decide!=='function'||!Number.isSafeInteger(timeoutMs)||timeoutMs<1||
     !Number.isSafeInteger(mergeMs)||mergeMs<=timeoutMs||mergeMs>30000))throw Error('invalid completion review options')
   const states=new Map(),native=new Map()
+  // Export only the outer program and public printed results to an opt-in
+  // scheduler. A listener cannot block on an asynchronous decision here.
+  function trace(s,kind,detail){
+    if(!telemetry)return
+    try{telemetry({session:s.id,kind,...detail})}
+    catch(e){log('telemetryError',String(e.message).slice(0,100))}
+  }
   function state(id){
     if(!states.has(id))states.set(id,{id,cells:new Map(),invocations:new Map(),delivered:new Map(),estimates:new Estimates(samples)})
     return states.get(id)
@@ -107,6 +114,9 @@ export function observationBridge(up,log,{mode,samples=[],onReady,onConsume,revi
   function wake(s,watch,source,kind,printed){
     if(!watch||watch.sent)return
     const owner=watch.cell
+    if(telemetry)trace(s,'candidate',{source,owner:owner.id,kindOfResult:kind,
+      waitMs:Math.max(0,Math.round(watch.deadline-ms())),event:printed?.slice(-1024),
+      unsuccessful:!!s.cells.get(source)?.unsuccessful})
     const fire=()=>{
       if(owner.watch!==watch||watch.sent)return
       watch.sent=true
@@ -174,7 +184,7 @@ export function observationBridge(up,log,{mode,samples=[],onReady,onConsume,revi
         peer.cache=raw
         peer.notified=false
         if(peer.busy||peer.publisher&&!get(out,2)&&!failed(out))return
-        wake(s,watch,peer.id,failed(out)?'error':'done',review&&!get(out,3)?bodyText(out):null)
+        wake(s,watch,peer.id,failed(out)?'error':'done',(review||telemetry)&&!get(out,3)?bodyText(out):null)
       }).catch(e=>log('listenError',peer.id,e.message))
         .finally(()=>{peer.listening=null;peer.probing=null})
     }
@@ -207,6 +217,7 @@ export function observationBridge(up,log,{mode,samples=[],onReady,onConsume,revi
   }
   async function deliver(s,owner,raw,cap){
     const out=fields(raw),extra=[]
+    if(telemetry)trace(s,get(out,3)?'yield':'finish',{cell:owner.id})
     // Side output has its own small ceiling and may not displace owner output.
     const original=bodyText(out)
     let room=original===null?0:Math.min(2048,Math.max(0,cap-Buffer.byteLength(original)-64))
@@ -239,6 +250,7 @@ export function observationBridge(up,log,{mode,samples=[],onReady,onConsume,revi
         await Promise.race([Promise.all(probes),new Promise(r=>{timer=setTimeout(r,25)})])
       }finally{clearTimeout(timer)}
     }
+    const retired=[]
     for(const c of others){
       if(c.busy||!s.cells.has(c.id))continue
       if(!c.cache){
@@ -254,7 +266,9 @@ export function observationBridge(up,log,{mode,samples=[],onReady,onConsume,revi
       const line='\n[cell '+c.id+' '+kind+']\n'+(printed??'')+(error?'\n'+error:'')
       const silent=c.publisher&&kind==='done'&&printed===''
       if(silent||printed!==null&&append(c.id,kind,line)){
+        if(silent&&(ackPublisher||telemetry))retired.push(c.id)
         c.cache=null
+        if(!partial&&telemetry)trace(s,'finish',{cell:c.id})
         if(!partial){
           s.cells.delete(c.id)
           s.delivered.set(c.id,owner.id)
@@ -263,6 +277,12 @@ export function observationBridge(up,log,{mode,samples=[],onReady,onConsume,revi
       }else if(!c.notified){
         c.notified=append(c.id,'ready','\n[cell '+c.id+' output ready; use wait]')
       }
+    }
+    // A publisher can finish without printing anything. Acknowledge it
+    // only in spare space after real outputs, without creating a new wake.
+    for(const id of retired){
+      const shown=ackPublisher&&append(id,'done','\n[cell '+id+' done]')
+      if(telemetry)trace(s,'publisherClose',{cell:id,owner:owner.id,shown})
     }
     return m(raw,...extra)
   }
@@ -293,6 +313,7 @@ export function observationBridge(up,log,{mode,samples=[],onReady,onConsume,revi
     })}
     if(!['Execute','Wait','Terminate'].includes(method))return
     let s,cell,cap,target,watch
+    let program
     const request=Symbol()
     const enter=raw=>{
       const args=fields(raw)
@@ -300,10 +321,14 @@ export function observationBridge(up,log,{mode,samples=[],onReady,onConsume,revi
       cap=number(args,method==='Execute'?7:method==='Wait'?5:3,10000)
       return args
     }
-    if(method==='Execute')return {execute:enter,response:frames(async raw=>{
+    if(method==='Execute')return {execute:raw=>{
+      const args=enter(raw)
+      if(telemetry)program=str(args,4)
+    },response:frames(async raw=>{
       const ev=fields(raw),start=get(ev,1)
       if(start){
         cell=lookup(s,str(fields(start),2));cell.cap=cap
+        if(telemetry)trace(s,'launch',{cell:cell.id,program})
         return raw
       }
       if(!cell||!get(ev,2))return raw
@@ -323,7 +348,10 @@ export function observationBridge(up,log,{mode,samples=[],onReady,onConsume,revi
           cell.busy=request
           if(cell.listening)release(s,cell.listening)
           await cell.probing?.catch(()=>{})
-          if(bg&&cell.busy===request&&method==='Wait'&&cap>=96)watch=listen(s,cell,str(args,3),number(args,4,10000))
+          if(bg&&cell.busy===request&&method==='Wait'&&cap>=96){
+            if(telemetry)trace(s,'wait',{cell:cell.id,limit:number(args,4,10000)})
+            watch=listen(s,cell,str(args,3),number(args,4,10000))
+          }
         }
         return raw
       }),

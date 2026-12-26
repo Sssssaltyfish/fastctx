@@ -787,6 +787,16 @@ prescribed and free-choice cases separate. The two-turn diagnostic
 requires an explicit batch filter. Multiple notification bodies with one
 call ID are counted separately, without inventing model requests.
 
+## Study 17 · Learning when to deliver a result
+
+[Results](study17.md) · [Reproduction](bench/reproduce17.md) · [Decision samples](bench/samples17) · [Token ledger](ptc17-usage.md)
+
+This opt-in benchmark compares immediate delivery, estimated completion time,
+local classifiers and Luna judgments. It includes randomized delivery and a
+separate free-choice workload. The bridge can emit public lifecycle events
+to an optional listener. Scheduling models and workflow-specific predicates
+live under `bench/`. The top-level bindings and defaults are unchanged.
+
 ## Study 16 · Opt-in follow-up turns and completion review
 
 `createWakeHost` in [wake.mjs](./wake.mjs) runs in an app-server

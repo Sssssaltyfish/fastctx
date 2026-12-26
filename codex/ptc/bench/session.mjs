@@ -5,7 +5,9 @@ const variant=process.argv.find(v=>v.startsWith('--case='))?.slice(7)
 const suite=process.argv.find(v=>v.startsWith('--suite='))?.slice(8)??'ledger'
 const twelfth=process.env.PTC_STUDY==='12'
 const eleventh=process.env.PTC_STUDY==='11'||(twelfth&&['cache','singleton','criteria'].includes(suite))
-const fifteen=process.env.PTC_STUDY==='15'
+const seventeen=process.env.PTC_STUDY==='17'
+const seed=Number(process.env.PTC17_SEED??1)
+const fifteen=seventeen||process.env.PTC_STUDY==='15'
 const fourteen=fifteen||process.env.PTC_STUDY==='14'
 const tenth=fourteen||twelfth||eleventh||process.env.PTC_STUDY==='10'
 const ordinary=tenth
@@ -13,7 +15,10 @@ const ninth=tenth||process.env.PTC_STUDY==='9'
 const isolated=ninth||process.env.PTC_STUDY==='8'
 const library=suite==='clearing'
 if(!fourteen)assert.ok((eleventh?['cache','singleton','criteria']:['ledger','routes','trace','audit','large','search','parcel','clearing','cohort']).includes(suite))
-if(fifteen)assert.ok(['none','pre','lean','collect','bg','adaptive'].includes(variant)&&['signal','relay','inproc','join','idle','near','scheme','sqlglot'].includes(suite))
+if(seventeen){
+  const {arms,suites}=await import('./study17.mjs')
+  assert.ok(arms.includes(variant)&&suites.includes(suite))
+}else if(fifteen)assert.ok(['none','pre','lean','collect','bg','adaptive'].includes(variant)&&['signal','relay','inproc','join','idle','near','scheme','sqlglot'].includes(suite))
 else if(fourteen)assert.ok(['none','pre','lean','collect','progress','eta','parallel'].includes(variant)&&['scheme','sqlglot','flows','wake','overlap'].includes(suite))
 else if(twelfth)assert.ok(['none','pre','io','lean','hits','deferred'].includes(variant)&&['cache','singleton','criteria','parcel','cohort','clearing'].includes(suite))
 else if(eleventh)assert.ok(['none','pre','lean','tree','search','deferred','complete'].includes(variant))
@@ -40,7 +45,7 @@ let timingStep=0
 if(timing)assert.ok(!catalog&&suite==='trace'&&variant==='jq')
 if(shellProbe)assert.ok(!catalog&&!timing&&suite==='trace'&&variant==='bash')
 if(catalog||shellProbe)process.env.CPA_API_KEY='local-probe-only'
-const root=mkdtempSync(join(process.cwd(),fifteen?'trial15-':fourteen?'trial14-':twelfth?'trial12-':eleventh?'trial11-':tenth?'trial10-':ninth?'trial9-':isolated?'trial8-':'trial3-'+suite+'-'+variant+'-')),home=join(root,'user'),profile=join(home,'.codex'),cwd=join(root,fourteen?'project':eleventh?'navidrome':'storefront')
+const root=mkdtempSync(join(process.cwd(),seventeen?'trial17-':fifteen?'trial15-':fourteen?'trial14-':twelfth?'trial12-':eleventh?'trial11-':tenth?'trial10-':ninth?'trial9-':isolated?'trial8-':'trial3-'+suite+'-'+variant+'-')),home=join(root,'user'),profile=join(home,'.codex'),cwd=join(root,fourteen?'project':eleventh?'navidrome':'storefront')
 const tmp={HOME:home,USERPROFILE:home,LOCALAPPDATA:join(home,'local'),APPDATA:join(home,'roaming'),CODEX_HOME:profile,FASTCTX_TEST_BUILD_ID:randomUUID().slice(0,12),FASTCTX_TEST_RUNTIME_IDLE_MS:'1000',FASTCTX_LAZY_SHARED:'1'}
 import {proxy,prelude} from '../proxy.mjs'
 const cli=join(process.env.USERPROFILE,'.cargo','bin',ordinary?'codex.exe':'openai-codex.exe').replaceAll('\\','/')
@@ -57,9 +62,13 @@ tmp.FASTCTX_BASH='C:/Program Files/Git/bin/bash.exe'
 if(fastshell||variant==='bash')assert.ok(existsSync(tmp.FASTCTX_BASH),'Git Bash not installed')
 console.log(basename(root),fourteen?suite:tasks[0])
 for(const dir of [profile,join(home,'.fastctx'),tmp.LOCALAPPDATA,tmp.APPDATA,cwd,...(eleventh||fourteen?[]:[join(cwd,'src'),join(cwd,'test')])])mkdirSync(dir,{recursive:true})
-const data=fourteen?await (await import(fifteen?'./study15.mjs':'./study14.mjs')).prepare(suite,cwd,variant):null
+const data=seventeen?await (await import('./study17.mjs')).prepare(suite,cwd,seed)
+  :fourteen?await (await import(fifteen?'./study15.mjs':'./study14.mjs')).prepare(suite,cwd,variant):null
+if(seventeen)writeFileSync(join(root,'prompt.txt'),data.prompt)
 const prompts=fourteen?[data.prompt]:tasks
 const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/CODEX|HAPI|CHATGPT|OPENAI|KEY|TOKEN|SECRET|AUTH|PASSWORD|BROWSER_USE|FASTCTX/i.test(k)))
+// Seeds, model paths and the batch configuration belong to the harness.
+if(seventeen)for(const key of Object.keys(env))if(/^PTC(?:\d+)?_/i.test(key))delete env[key]
 env.PATH=[process.execPath.slice(0,process.execPath.lastIndexOf('\\')),...Object.entries(env).filter(([k])=>k.toLowerCase()==='path').map(([,v])=>v)].join(';')
 delete env.Path
 if(fourteen&&data.python)env.PATH=data.python+';'+env.PATH
@@ -69,7 +78,7 @@ function sync(command,args,overrides={}){
  return p.stdout
 }
 const bounded=fourteen&&process.env.PTC14_LIMITS!=='0'
-const guide=guideFor(variant,bounded)
+const guide=guideFor(seventeen&&fastshell?'bg':variant,bounded)
 const files=eleventh||fourteen?{}:fixture(isolated?'':guide)
 if(isolated)delete files['AGENTS.md']
 for(const [name,data] of Object.entries(files)){
@@ -90,8 +99,9 @@ console.log('baseline',sync(process.execPath,['--test']).split('\n').filter(l=>/
 }
 if(!process.argv.includes('--live'))process.exit(0)
 const start=Date.now()
-const log=(...args)=>{const record=[((Date.now()-start)/1000).toFixed(1),...args];appendFileSync(join(root,'events.jsonl'),JSON.stringify(record)+'\n');if(args[0]!=='item/started')console.log(JSON.stringify(record).slice(0,240))}
+const log=(...args)=>{const record=[((Date.now()-start)/1000).toFixed(seventeen?3:1),...args];appendFileSync(join(root,'events.jsonl'),JSON.stringify(record)+'\n');if(args[0]!=='item/started')console.log(JSON.stringify(record).slice(0,240))}
 log('variant',variant,suite)
+if(seventeen)log('seed',seed)
 if(ordinary)log('ordinary',true)
 if(isolated){
  assert.ok(!existsSync(join(cwd,'AGENTS.md')))
@@ -178,7 +188,7 @@ for (const file of ordinary?['config.toml']:['openai-codex.config.toml','config.
 const probe=sync(cli,['-c','windows.sandbox=mxc','sandbox','--include-managed-config','--permission-profile',':workspace','--','cmd.exe','/d','/c','echo','MXC_OK'],{timeout:90000,env:{...env,...(ordinary?{}:{CPA_API_KEY:process.env.CPA_API_KEY}),USERPROFILE:process.env.USERPROFILE,HOME:process.env.USERPROFILE,LOCALAPPDATA:process.env.LOCALAPPDATA,APPDATA:process.env.APPDATA}})
 assert.equal(probe.trim(),'MXC_OK')
 log('probe','mxc')
-const observe=fourteen&&['collect','progress','eta','parallel','bg','adaptive'].includes(variant)
+const observe=seventeen?fastshell:fourteen&&['collect','progress','eta','parallel','bg','adaptive'].includes(variant)
 const source=!pre?'':['pre','old'].includes(variant)?readFileSync(new URL(variant+'.js',import.meta.url),'utf8'):prelude(cwd,observe?'lean':variant,{bounded})
 if(fourteen)log('limits',bounded)
 // One bridge per trial thread. Only the idle test subscribes to a new turn.
@@ -192,8 +202,10 @@ const wake=idle&&createWakeHost({log,start:params=>{
 },onError:()=>idle.resolve(false)})
 const strictGrace=fifteen&&process.env.PTC15_STRICT_GRACE==='1'
 if(fifteen&&variant==='adaptive')log('strictGrace',strictGrace)
+const strategy=seventeen&&observe?await (await import('./strategy17.mjs')).strategy({root,variant,goal:data.prompt,log,trace,seed}):null
 const bridge=pre?await proxy(host,env,cwd,log,source,observe?{
   mode:variant==='parallel'?'collect':variant,samples:data.samples,strictGrace,
+  ...strategy?.options,
   onReady:wake?job=>wake.ready(threadId,'bg',job.name,job.failed):undefined,
   onConsume:wake?job=>wake.consume(threadId,'bg',job.name):undefined
 }:null):null
@@ -266,6 +278,7 @@ createInterface({input:server.stdout}).on('line',line=>{
   if(['custom_tool_call_output','function_call_output'].includes(a.type)){
    const body=typeof a.output==='string'?a.output:(Array.isArray(a.output)?a.output:[]).map(b=>b.type==='input_text'?b.text:'').join('')
    trace('output',{id:a.call_id,bytes:Buffer.byteLength(body),body:twelfth||fourteen?body:body.slice(0,20000)})
+   strategy?.receive?.(body)
   }
   if(fourteen&&a.type==='message'&&a.role==='developer')for(const b of a.content??[]){
     const state=b.text?.match(/<command_sessions>[\s\S]*?<\/command_sessions>/)
@@ -294,7 +307,7 @@ createInterface({input:server.stdout}).on('line',line=>{
  if(m.method==='thread/tokenUsage/updated')log('usage',p.tokenUsage?.total,p.tokenUsage?.last)
  if(m.method==='error'||m.method==='warning')log(m.method,JSON.stringify(p).slice(0,260))
 })
-const timer=setTimeout(()=>{log('timeout');bridge?.close();server.kill();process.exit(1)},900000)
+const timer=setTimeout(()=>{log('timeout');bridge?.close();server.kill();process.exit(1)},seventeen&&suite==='chess'?3600000:900000)
 server.on('exit',code=>{log('exit',code);bridge?.close();clearTimeout(timer);for(const c of pending.values())c.reject(Error('server exited'));done?.()})
 try{
  await rpc('initialize',{clientInfo:{name:'isolated_lab',version:'1'},capabilities:{experimentalApi:true}})
@@ -326,6 +339,7 @@ log('loginRequired',account.requiresOpenaiAuth)
  if(ordinary)assert.equal(account.account?.type,'chatgpt','expected existing CLI ChatGPT login')
  const model=ordinary?'gpt-6.3-astra':'openai/gpt-6.3-astra',modelProvider=ordinary?'openai':'cpa'
  const t=await rpc('thread/start',{cwd,...(isolated&&guide?{developerInstructions:guide}:{}),model,modelProvider,...(fourteen?{approvalPolicy:'never'}:{approvalPolicy:'on-request',approvalsReviewer:'auto_review'}),sandbox:'workspace-write',ephemeral:true,experimentalRawEvents:true})
+ if(seventeen)assert.equal(t.model,model)
  if(fourteen)assert.equal(t.approvalPolicy,'never')
  log('provider',t.modelProvider);assert.equal(t.modelProvider,modelProvider);assert.equal(t.sandbox.type,'workspaceWrite')
  threadId=t.thread.id
@@ -335,6 +349,7 @@ log('loginRequired',account.requiresOpenaiAuth)
  else if(pre||upstream)assert.ok(t.instructionSources.some(s=>s.toLowerCase().includes(basename(root).toLowerCase())),'missing repository instructions')
  if(process.argv.includes('--setup')){local?.close();server.stdin.end();setTimeout(()=>server.kill(),3500).unref();await new Promise(r=>server.on('exit',r));process.exit(0)}
 for(const [i,task] of prompts.entries()){completed=false;turnId=undefined;log('stage',i+1)
+ if(seventeen)timer.refresh()
  const ended=new Promise(r=>done=r)
   await rpc('turn/start',{threadId:t.thread.id,input:[{type:'text',text:shellProbe?'Check the shell version and exit status.':timing?'Time independent read-only commands and search.':task}],effort:'medium'})
  await ended
@@ -351,6 +366,7 @@ for(const [i,task] of prompts.entries()){completed=false;turnId=undefined;log('s
   if(timing){assert.equal(timingStep,7);break}
   if(shellProbe){assert.equal(timingStep,5);break}
 
+ if(seventeen)clearTimeout(timer) // The upstream validator has its own time limit.
  if(fourteen)log('verification',i+1,await data.grade14(cwd))
  else if(eleventh)log('verification',i+1,check(cwd))
  else{
@@ -359,4 +375,12 @@ for(const [i,task] of prompts.entries()){completed=false;turnId=undefined;log('s
  }
  log('changes',git('status','--short'),git('diff','--stat'))
 }
-}finally{wake?.close();local?.close();local?.closeAllConnections();server.stdin.end();setTimeout(()=>server.kill(),3500).unref()}
+}finally{
+  wake?.close();local?.close();local?.closeAllConnections()
+  server.stdin.end()
+  setTimeout(()=>{
+    if(seventeen&&server.exitCode==null&&server.signalCode==null)log('shutdownDeadline')
+    server.kill()
+  },seventeen?15000:3500).unref()
+  await strategy?.close?.()
+}

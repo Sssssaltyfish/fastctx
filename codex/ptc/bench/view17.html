@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>FastCtx · 交付回放</title>
+<style>
+:root{--ink:#192d34;--dim:#52666f;--paper:#f6f7f4;--green:#006b5a;--blue:#295fa2;--stroke:#d8dfdc;--red:#a73c1e;--mono:Consolas,"Courier New",monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.55 "Segoe UI","Microsoft YaHei",sans-serif}
+header{background:#12313a;color:#fff}
+.wrap{max-width:1280px;padding:0 36px;margin:auto}
+header .wrap,.row,.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header .wrap{min-height:68px;justify-content:space-between}
+header small{color:#c4d6d6;font-size:14px}
+.brand{font:600 20px var(--mono);letter-spacing:-.5px}
+.brand b{color:#90d8bd;margin-right:14px}
+main{padding:28px 0 40px}
+h1{font-size:27px;letter-spacing:-.5px;margin:0 0 2px}
+h2{font-size:18px;margin:0}
+p{margin:4px 0 12px}
+.subtle,footer,summary{color:var(--dim)}
+.controls{display:grid;grid-template-columns:1fr 1.5fr auto;gap:16px;align-items:end;margin:22px 0 20px}
+label{font-weight:600;font-size:13px;color:var(--dim)}
+button,select{font:inherit;font-size:14px;cursor:pointer;background:white;border:1px solid #a8bab6;border-radius:6px;color:var(--ink);padding:9px 12px;height:42px}
+select{width:100%;display:block;margin-top:6px;font-weight:500}
+button:hover{background:#e3f2ec}
+button:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #107b70;outline-offset:3px}
+button:disabled{opacity:.4;cursor:default}
+#twin{background:var(--green);color:white;border-color:var(--green);font-weight:600}
+section{background:white;border:1px solid var(--stroke);border-radius:10px;margin:16px 0;padding:20px 22px}
+.row{justify-content:space-between}
+.status{padding:4px 10px;background:#dff2ed;border-radius:4px;color:var(--green);font-weight:600;font-size:14px}
+.status.barrier{background:#e8eef9;color:#234977}
+#instruction{font:15px/1.55 "Segoe UI",sans-serif;margin:10px 0 14px;color:#314852}
+code,pre,.num,.pill{font-family:var(--mono);font-variant-numeric:tabular-nums}
+code{font-size:14px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:14px}
+.fact{background:#f6f8f7;border-radius:7px;padding:13px 15px;min-width:0}
+.fact strong{font-weight:600;font-size:14px;display:block;margin-bottom:8px}
+.prop{display:grid;grid-template-columns: minmax(120px,34%) 1fr;padding:3px 0;color:var(--dim);font:14px/1.5 var(--mono);overflow-wrap:anywhere}
+.prop b{color:var(--ink);font-weight:500;white-space:pre-wrap}
+.changed{background:#fce9bb;border-radius:3px}
+small{font-size:13px}
+summary{margin-top:13px;cursor:pointer;font-size:13px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f7f8f8;padding:14px;font-size:13px}
+#note{font-size:13px;color:var(--dim);margin:9px 0 0}
+.legend{display:flex;align-items:center;gap:16px;font-size:13px;color:var(--dim)}
+.legend span:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);margin-right:5px}
+.legend span:nth-child(2):before{background:var(--blue);border-radius:0;transform:rotate(45deg)}
+.legend span:nth-child(3):before{width:1px;background:#747975;height:13px;border-radius:0;border-left:1px dashed white}
+.scroll{overflow:auto}
+table{width:100%;border-collapse:collapse;font-size:14px;white-space:nowrap;margin:14px 0 6px}
+th,td{text-align:left;border-bottom:1px solid #e2e8e6;padding:8px 10px}
+th{font-size:13px;color:var(--dim);background:#f3f6f5;font-weight:500}
+td:first-child{font-family:var(--mono);font-weight:600}
+tr.compare td:first-child{border-left:3px solid #56aa91}
+tr:hover{background:#f5faf8}
+.track{height:18px;position:relative;min-width:205px}
+.track:before{content:"";position:absolute;height:2px;background:#dde5e2;left:0;right:0;top:8px}
+.track i{display:block;position:absolute;top:5px;height:8px;width:8px;margin-left:-4px;border-radius:50%;background:var(--green)}
+.track i.limit{border-radius:0;top:0;height:18px;width:0;margin-left:0;border-left:1.5px dashed #798385}
+.track i.act{border-radius:0;transform:rotate(45deg);background:var(--blue)}
+.track i.act.late{background:var(--red)}
+.bad{color:var(--red);font-weight:600}
+.ok{color:var(--green)}
+.num{font-size:14px;text-align:right}
+footer{font-size:13px;margin-top:18px}
+@media(max-width:800px){.wrap{padding:0 16px}.cols,.controls{grid-template-columns:1fr;gap:12px}.actions{gap:8px}header .wrap{padding-top:12px;padding-bottom:12px;gap:5px}section{padding:14px}h1{font-size:23px}.prop{grid-template-columns:118px 1fr}.legend{gap:10px;flex-wrap:wrap}.row{gap:7px}}
+</style>
+</head>
+<body>
+<header><div class="wrap"><div class="brand"><b>FastCtx</b> PTC / 17</div><small>51 个不同输入 · 60 个阶段 · 516 条执行结果</small></div></header>
+<div class="wrap"><main>
+<h1>这份结果值得提前交付吗？</h1>
+<p class="subtle">模型正在等第二个任务。第一份结果已到，试着切换前置状态，看看现在能否行动。</p>
+<div class="controls">
+<label>工作流<select id="suite"></select></label>
+<label>执行阶段<select id="stage"></select></label>
+<div class="actions"><button id="prev" aria-label="上一个阶段">←</button><button id="next" aria-label="下一个阶段">→</button><button id="twin">切换前置状态</button></div>
+</div>
+<section>
+<div class="row"><h2 id="facts"></h2><span class="status" aria-live="polite" id="target"></span></div>
+<div id="instruction" lang="en"></div>
+<div class="cols"><div class="fact"><strong>启动前 · 已知状态</strong><div id="prior"></div></div><div class="fact"><strong>先完成 · 公开结果</strong><div id="event"></div></div></div>
+<p id="note"></p>
+<details id="details"><summary>完整任务与两条命令</summary><pre id="task"></pre></details>
+</section>
+<section>
+<div class="row"><h2>同一阶段的实际交付</h2><div class="legend"><span>送到模型</span><span>启动动作</span><span>对方完成</span></div></div>
+<div class="scroll"><table><thead><tr><th>组别</th><th>交付</th><th>时序示意</th><th class="num">返回延迟</th><th class="num">动作延迟</th><th>原地再等</th><th>验收</th></tr></thead><tbody id="rows"></tbody></table></div>
+<p class="subtle"><small>返回延迟从宿主收到候选算起，动作延迟和虚线从首个进程结束算起，单位为秒。两种起点略有差异。横线按本阶段最长时间统一缩放，空白表示未观测或无需动作。</small></p>
+<details><summary>组别与统计口径</summary>
+<p>none 为普通 CLI，pre 为最初的顶层绑定，均缺少桥的交付记录。bg 立即交付，adaptive 使用 ETA，merge 延后合并，local 使用词与结构特征。plan、state、once 分别是启动时预测、带前置状态预测、一次预先生成规则。post 在结果抵达后评审。link 和 pair 由样本学习条件，schema 从字段结构生成条件。</p>
+<p>coin 与 flip 的分配相反，绿色边线标识这两个组。应否提前行动按原任务规则标记。阶段验收还可能包括正确产物和有效计时。查看明细时避免将不同阶段视为独立样本。</p></details>
+</section>
+<footer>离线数据 · 仅含受控任务。回放使用规范化公开消息和真实执行时间，未测得的内容保留为空。不会执行这里展示的命令。</footer>
+</main></div>
+<script>
+'use strict'
+const {cases,states,tasks}=__PTC_DATA__;
+const $=id=>document.getElementById(id)
+const names={cutover:'服务切换',newsroom:'新闻审核',conservation:'展品遮光',lockfile:'软件锁定版本',observatory:'天文台排程',pressroom:'印刷排程',archive:'合并归档',dispatch:'派发导出',verify:'质检 A',rendezvous:'质检 B',balance:'租约核对',renewal:'租约更新'}
+const make=(tag,txt,cls)=>{const el=document.createElement(tag);el.textContent=txt??'';if(cls)el.className=cls;return el}
+for(const [key,title] of Object.entries(names))if(cases.some(c=>c.suite===key))$('suite').add(new Option(title+' · '+key,key))
+const print=ms=>Number.isFinite(ms)?(ms/1000).toFixed(3):'—'
+function fields(id,obj,other){
+  const root=$(id)
+  root.replaceChildren()
+  if(!obj){root.append(make('small','该任务没有单独的前置交接。','subtle'));return}
+  for(const [k,v] of Object.entries(obj)){
+    const line=make('div','','prop'),value=make('b',typeof v==='object'?JSON.stringify(v):String(v))
+    if(other&&other[k]!==v)value.className='changed'
+    line.append(make('span',k),value);root.append(line)
+  }
+}
+const label={h1:'旧题',h2:'旧题',v5:'校准',v6:'校准',v7:'验证',v8:'验证'}
+let current
+function show(key){
+  const c=cases.find(v=>v.key===key)??cases.find(v=>v.suite==='cutover'&&v.target==='wake')
+  current=c
+  const x=states[c.id],group=cases.filter(v=>v.suite===c.suite)
+  $('suite').value=c.suite
+  $('stage').replaceChildren()
+  for(const r of group)$('stage').add(new Option((label[r.batch]||r.batch)+' · '+r.seed+' · 第 '+r.stage+' 阶段 / '+r.phase,r.key))
+  $('stage').value=c.key
+  $('twin').disabled=!c.twin
+  $('twin').title=c.twin?'保持结果不变，换到另一份状态':'该阶段没有只改变前置状态的配对'
+  $('facts').textContent=names[c.suite]+' · '+c.id
+  const wake=c.target==='wake'
+  $('target').textContent=wake?'应提前行动':'可以等齐'
+  $('target').className='status'+(wake?'':' barrier')
+  $('instruction').textContent=x.goal
+  const peer=c.twin?states[cases.find(v=>v.key===c.twin).id]:null
+  fields('prior',x.prior?JSON.parse(x.prior).state:null,peer?JSON.parse(peer.prior).state:null)
+  // Source anonymization replaces numeric Unix timestamps before parsing.
+  const event=JSON.parse(x.event.replace(/:\[time\](?=[,}])/g,':"[time]"'))
+  fields('event',event.data??event)
+  $('note').textContent=peer?'黄色为和配对执行不同的字段。当前事件内容与指令相同。':'本次按业务规则判定，未构造缺失的前置状态。'
+  $('task').textContent=x.previous+'\n'+x.pending+'\n\n'+tasks[c.suite]
+  $('rows').replaceChildren()
+  const max=1.06*Math.max(1,...c.group.flatMap(r=>[r.gapMs||0,r.actionMs||0,r.deliveryMs||0]))
+  for(const r of c.group){
+    const row=make('tr','',['coin','flip'].includes(r.variant)?'compare':'')
+    const chosen=r.delivery==='merge'?'合并':r.delivery==='wake'?'早返':r.status==='unverified'?'未核实':'—'
+    row.append(make('td',r.variant),make('td',chosen+(r.abstained?' · 回退':'')))
+    const chart=make('td'),track=make('div','','track')
+    for(const [k,ms] of [['limit',r.gapMs],['',r.deliveryMs],['act',r.actionMs]]){
+      if(!Number.isFinite(ms))continue
+      const dot=make('i','',k+(k==='act'&&ms>r.gapMs?' late':''))
+      dot.style.left=Math.max(0,100*ms/max)+'%'
+      dot.title=print(ms)+' 秒'
+      track.append(dot)
+    }
+    chart.append(track)
+    row.append(chart,make('td',print(r.deliveryMs),'num'),make('td',print(r.actionMs),'num'+(r.actionMs>r.gapMs?' bad':'')),
+      make('td',r.waitedAgain==null?'—':r.waitedAgain?'是':'否'),make('td',r.passed?'通过':'未过',r.passed?'ok':'bad'))
+    $('rows').append(row)
+  }
+  if(location.hash!=='#'+c.key)location.hash=c.key
+}
+$('suite').onchange=()=>show(cases.find(x=>x.suite===$('suite').value).key)
+$('stage').onchange=()=>show($('stage').value)
+$('twin').onclick=()=>show(current.twin)
+function step(dir){const rows=cases.filter(x=>x.suite===current.suite);show(rows[(rows.indexOf(current)+dir+rows.length)%rows.length].key)}
+$('prev').onclick=()=>step(-1)
+$('next').onclick=()=>step(1)
+window.onhashchange=()=>{if(location.hash.slice(1)!==current.key)show(location.hash.slice(1))}
+show(location.hash.slice(1))
+</script></body></html>
