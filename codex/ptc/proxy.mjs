@@ -71,7 +71,7 @@ export async function proxy(host,env,cwd,log,source=prelude(cwd),options=null){
     let trailers
     const fail=e=>{log('proxyError',e.message);down.close(2);call.close(2)}
     call.on('error',fail);down.on('error',()=>call.close())
-    down.on('close',()=>call.close())
+    down.on('close',()=>{hooks?.close?.();call.close()})
     call.on('response',h=>{
       if(down.destroyed)return
       down.respond(h,{waitForTrailers:true})
@@ -91,7 +91,8 @@ export async function proxy(host,env,cwd,log,source=prelude(cwd),options=null){
     down.on('end',()=>{try{
       const input=Buffer.concat(chunks)
       hooks?.execute(input.subarray(5))
-      call.end(patch(input,log,source+(bridge?.prelude()??'')))
+      const patched=patch(input,log,source+(bridge?.prelude()??''))
+      call.end(bridge?.background?.prepare(patched)??patched)
     }catch(e){fail(e)}})
   })
   server.listen(0,'127.0.0.1')

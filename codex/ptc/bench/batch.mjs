@@ -10,9 +10,10 @@ const allowed=pro?/^(cache|singleton|criteria)-(none|pre|lean|tree|search|deferr
 const twelve=process.env.PTC_STUDY==='12'
 const fourteen=process.env.PTC_STUDY==='14'
 const arms14=/^(scheme|sqlglot|flows|wake|overlap)-(none|pre|lean|collect|progress|eta|parallel)$/
-assert.ok(jobs.length && jobs.every(j=>(fourteen?arms14:twelve?/^(cache|singleton|criteria|parcel|cohort|clearing)-(none|pre|io|lean|hits|deferred)$/:allowed).test(j)))
+const arms15=/^(signal|relay|inproc|join|idle|near|scheme|sqlglot)-(none|pre|lean|collect|bg|adaptive)$/
+assert.ok(jobs.length && jobs.every(j=>(process.env.PTC_STUDY==='15'?arms15:fourteen?arms14:twelve?/^(cache|singleton|criteria|parcel|cohort|clearing)-(none|pre|io|lean|hits|deferred)$/:allowed).test(j)))
 const path=fileURLToPath(new URL('session.mjs',import.meta.url))
-const file=job=>'ptc'+(['4','5','6','7','8','9','10','11','12','14'].includes(process.env.PTC_STUDY)?process.env.PTC_STUDY:'3')+'-'+label+'-'+job+'.log'
+const file=job=>'ptc'+(['4','5','6','7','8','9','10','11','12','14','15'].includes(process.env.PTC_STUDY)?process.env.PTC_STUDY:'3')+'-'+label+'-'+job+'.log'
 async function run(job){
   const [suite,variant]=job.split('-')
   const fd=openSync(file(job),'wx')

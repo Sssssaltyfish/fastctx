@@ -55,6 +55,8 @@ function ablationGuide(variant){
   return [...parts,'```',''].join('\n')
 }
 export function guideFor(variant,bounded=false){
+  if(['bg','adaptive'].includes(variant))return guideFor('lean',bounded)+
+    'bg(name:string,job:Promise<unknown>):void keeps a JSON result across cells. Use fresh names. exit() cancels. E.g. bg("t",run("npm test")), later await bg("t"). Promise.race/all work. Unclaimed jobs signal readiness. wait may return early with another cell’s result.\n'
   if(variant==='parallel')return guideFor('collect',bounded)
   if(bounded&&['lean','collect','progress','eta'].includes(variant))
     return guideFor(variant).replace('// Git Bash','// Git Bash. timeoutMs 1..240000, default 120000.')

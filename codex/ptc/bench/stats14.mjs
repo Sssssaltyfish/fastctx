@@ -1,15 +1,21 @@
-// Run in the PTC14 results directory with PTC_COUNTER pointing to ptc_counter.
+// Run in the results directory with PTC_COUNTER pointing to ptc_counter.
+// PTC_STUDY=15 selects the notify-aware study. Default: PTC14.
 // Optional: --batch=s1,s2 --variants=none,pre,lean,collect,progress,eta
 import {existsSync,readFileSync,readdirSync,writeFileSync} from 'node:fs'
 import {spawnSync} from 'node:child_process'
+import {gradeIdle,idleOutput} from './study15.mjs'
 
 function check(ok,message){if(!ok)throw Error(message)}
 const args=process.argv.slice(2)
 for(const arg of args)check(/^--(batch|variants)=[\w-]+(,[\w-]+)*$/.test(arg)||/^--report=[\w-]+$/.test(arg),'Unknown option: '+arg)
 const option=k=>args.find(s=>s.startsWith('--'+k+'='))?.split('=')[1].split(',')
 const batches=option('batch'),requested=option('variants')
-const order=['none','pre','lean','collect','progress','eta','parallel']
-const prefix='ptc14-'+(option('report')?option('report')[0]+'-':'')
+const study=process.env.PTC_STUDY??'14',fifteen=study==='15'
+check(fifteen||study==='14','Expected PTC_STUDY=14 or 15')
+const order=['none','pre','lean','collect',...(fifteen?['bg','adaptive']:['progress','eta','parallel'])]
+const prefix='ptc'+study+'-'+(option('report')?option('report')[0]+'-':'')
+const trialPattern=new RegExp('^trial'+study+'-[a-zA-Z0-9]{6}$')
+const bgOps=['start','settle','join','cancel']
 const read=f=>readFileSync(f,'utf8').replace(/^\uFEFF/,'')
 const round=x=>+x.toFixed(8)
 const sum=(a,k)=>round(a.reduce((s,x)=>s+x[k],0))
@@ -94,29 +100,33 @@ function classify(call){
   const session=/"session_id"\s*:\s*\d+/.test(body)
   const handoff=label==='wait'&&/^Script completed/.test(body)&&(session||/\nOutput:\n\s*\d+\s*$/.test(body))
   const pending=pure&&(running||label==='poll'&&session)
-  return {action:label,pure:+pure,pending:+pending,empty:+(pending&&unchanged(body)),handoff:+handoff,
+  const extraPayload=call?.outputs.some(y=>y!==call.primary&&y.body.trim())
+  return {action:label,pure:+pure,pending:+pending,empty:+(pending&&!extraPayload&&unchanged(body)),handoff:+handoff,
     seconds:call?round((call.end-call.ms)/1000):0}
 }
 function traceFor(dir){
   const file=dir+'/calls.jsonl',trace=existsSync(file)?lines(file):[]
   const calls=trace.filter(x=>x.type==='call'),outputs=trace.filter(x=>x.type==='output')
-  const out=new Map(outputs.map(x=>[x.id,x]))
-  check(calls.length===outputs.length&&out.size===calls.length,'调用 / 返回数或 ID 不符')
+  const out=Map.groupBy(outputs,x=>x.id)
+  check(out.size===calls.length&&(fifteen||calls.length===outputs.length),'调用 / 返回数或 ID 不符')
   return calls.map((c,i)=>{
-    const y=out.get(c.id)
-    check(c.id&&y&&integer(c.ms)&&integer(y.ms)&&c.ms<=y.ms,'调用 #'+(i+1)+' ID 或时间不符')
+    const records=out.get(c.id)
+    check(c.id&&records&&integer(c.ms)&&records.every(y=>integer(y.ms)&&c.ms<=y.ms),
+      '调用 #'+(i+1)+' ID 或时间不符')
     out.delete(c.id)
-    check(typeof c.code==='string'&&typeof y.body==='string'&&Buffer.byteLength(y.body)===y.bytes,
+    check(typeof c.code==='string'&&records.every(y=>typeof y.body==='string'&&Buffer.byteLength(y.body)===y.bytes),
       '调用 #'+(i+1)+' 源码缺失或输出截断')
-    check(!c.code.includes('\0')&&!y.body.includes('\0'),'工具文本含 NUL，计数器无法分段')
-    return {...c,body:y.body,end:y.ms}
+    check(!c.code.includes('\0')&&records.every(y=>!y.body.includes('\0')),'工具文本含 NUL，计数器无法分段')
+    // notify() may precede or follow the normal Code Mode response for the same ID.
+    const primary=records.find(y=>/^Script (?:running with cell ID|completed|failed|terminated)\b/.test(y.body))??records[0]
+    return {...c,outputs:records,primary,body:primary.body,end:primary.ms}
   })
 }
 
 function inspect(t){
   const {log,variant,suite}=t
   const dir=read(log).trimStart().split(/\s/,1)[0]
-  check(/^trial14-[a-zA-Z0-9]{6}$/.test(dir),'无有效 trial14 目录名')
+  check(trialPattern.test(dir),'无有效 trial'+study+' 目录名')
   t.dir=dir
   const events=lines(dir+'/events.jsonl'),by=k=>events.filter(x=>x[1]===k),first=k=>by(k)[0]?.[2]
   const usage=by('usage'),turn=by('turn'),stage=by('stage'),exit=by('exit').at(-1)
@@ -139,8 +149,9 @@ function inspect(t){
   check(!by('unexpected approval').length,'出现意外审批')
   const tools=variant==='none'?[]:['glob','grep','inspect_local_file','replace',...(variant==='pre'?[]:['run'])]
   check(Array.isArray(first('tools'))&&first('tools').slice().sort().join()===tools.join(),'FastCtx 工具清单不符')
-  check(stage.length===1&&turn.length===1&&stage[0][2]===1&&usage.length>0,'应有一轮完整任务及其 usage')
-  const start=+stage[0][0],end=+turn[0][0]
+  const idle=fifteen&&suite==='idle'
+  check(stage.length===1&&turn.length===(idle?2:1)&&stage[0][2]===1&&usage.length>0,'任务回合数或 usage 不符')
+  const start=+stage[0][0],end=+turn.at(-1)[0]
   check(end>=start&&usage.every(x=>+x[0]>=start&&+x[0]<=end),'usage 与任务时间不符')
   t.wallSec=round(end-start)
   const verify=by('verification')
@@ -152,10 +163,19 @@ function inspect(t){
   t.guide=read(dir+'/guide.md')
   check(!t.guide.includes('\0'),'声明含 NUL')
   const calls=traceFor(dir)
+  if(idle){
+    check(calls.length===2&&usage.length===4&&by('idleInput').length===1&&by('idleEvent').length===1,'跨回合诊断未对齐')
+    check(calls[0].end<=turn[0][0]*1000+100&&calls[1].ms>=turn[0][0]*1000-100,'跨回合调用顺序不符')
+    t.passed=+gradeIdle(dir+'/project').pass
+    const [,,source,name]=by('idleEvent')[0],body=idleOutput(source,name)
+    calls[0].outputs.push({ms:Math.round(by('idleInput')[0][0]*1000),bytes:Buffer.byteLength(body),body})
+    calls.splice(1,0,null) // First turn's final answer, followed by the resume.
+  }
   check(calls.length+1===usage.length,'usage '+usage.length+' 次，调用 '+calls.length+' 次，无法逐步对齐')
   for(const [i,c] of calls.entries()){
+    if(!c)continue
     const prev=i?+usage[i-1][0]:start
-    check(c.ms>=prev*1000-100&&c.ms<=usage[i][0]*1000+100&&c.end<=end*1000+100,
+    check(c.ms>=prev*1000-100&&c.ms<=usage[i][0]*1000+100&&c.outputs.every(y=>y.ms<=end*1000+100),
       '调用 #'+(i+1)+' 时间与 usage 不符')
   }
   const deliveries=by('delivery')
@@ -165,14 +185,20 @@ function inspect(t){
   t.deliveryBytes=deliveries.reduce((n,x)=>n+x[5],0)
   t.etas=by('eta').length
   t.probes=by('probe').filter(x=>x[2]!=='mxc').length
+  if(fifteen){
+    const bg=by('bg')
+    for(const op of bgOps)t['bg_'+op]=bg.filter(x=>x[2]===op).length
+    t.schedules=by('schedule').length
+  }
   Object.assign(t,{calls,usage,status:'complete'})
 }
 
 const attempts=[],selected=new Map(),issues=[]
-for(const log of readdirSync('.').filter(x=>/^ptc14-.*\.log$/.test(x)).sort(natural)){
-  const parts=log.match(/^ptc14-([a-zA-Z0-9_]+?)(?:r(\d+))?-([\w-]+)-(\w+)\.log$/)
+for(const log of readdirSync('.').filter(x=>x.startsWith('ptc'+study+'-')&&x.endsWith('.log')).sort(natural)){
+  const parts=log.match(/^ptc\d+-([a-zA-Z0-9_]+?)(?:r(\d+))?-([\w-]+)-(\w+)\.log$/)
   if(!parts){issues.push({log,reason:'日志名格式不符'});continue}
   const [,batch,retry,suite,variant]=parts
+  if(fifteen&&!batches&&batch==='idle')continue // Separate multi-turn diagnostic.
   if(batches&&!batches.includes(batch)||requested&&!requested.includes(variant))continue
   const t={log,batch,retry:+(retry??0),suite,variant,status:'invalid'}
   attempts.push(t)
@@ -210,14 +236,24 @@ for(const t of attempts){
 }
 
 const identity=t=>({batch:t.batch,suite:t.suite,variant:t.variant,retry:t.retry,dir:t.dir})
-const sizes=count(sessions.flatMap(t=>[t.guide,...t.calls.flatMap(c=>[c.code,c.body])]))
+const sizes=count(sessions.flatMap(t=>[t.guide,...t.calls.filter(Boolean).flatMap(c=>[c.code,...c.outputs.map(y=>y.body)])]))
+const outputRows=[]
 let cursor=0
 for(const t of sessions){
   t.guideTokens=sizes[cursor++]
   t.rows=t.usage.map((event,i)=>{
     const call=t.calls[i]
-    return {...identity(t),step:i+1,callId:call?.id,...classify(call),
-      ...metrics(event[3],call?sizes[cursor++]:0,call?sizes[cursor++]:0)}
+    const step={...identity(t),step:i+1,callId:call?.id}
+    const source=call?sizes[cursor++]:0
+    let returned=0,extraOutputs=0,extraReturned=0
+    for(const [j,y] of (call?.outputs??[]).entries()){
+      const tokens=sizes[cursor++],extra=y!==call.primary
+      returned+=tokens
+      if(extra){extraOutputs++;extraReturned+=tokens}
+      if(fifteen)outputRows.push({...step,ordinal:j+1,ms:y.ms,extra:+extra,bytes:y.bytes,tokens})
+    }
+    return {...step,...classify(call),...metrics(event[3],source,returned),
+      ...(fifteen?{extraOutputs,extraReturned,extraReturnedUSD:round(extraReturned*8e-6)}:{})}
   })
 }
 check(cursor===sizes.length,'计数器结果未对齐')
@@ -227,6 +263,10 @@ const aggregate=(rows,keys)=>Object.fromEntries(keys.map(k=>[k,sum(rows,k)]))
 const waitFields=['pure','pending','empty','handoff','seconds']
 const sessionFields=['passed','wallSec','deliveries','delivery_done','delivery_error','delivery_progress',
   'delivery_ready','deliveryBytes','etas','probes']
+if(fifteen){
+  fields.push('extraOutputs','extraReturned','extraReturnedUSD')
+  sessionFields.push(...bgOps.map(op=>'bg_'+op),'schedules')
+}
 function summarize(items){
   const rows=items.flatMap(t=>t.rows),waits=rows.filter(r=>r.pure),empty=waits.filter(r=>r.empty)
   return {n:items.length,...aggregate(items,sessionFields),...aggregate(rows,fields),
@@ -272,6 +312,7 @@ function csv(name,rows){
 }
 csv('sessions',details)
 csv('steps',sessions.flatMap(t=>t.rows))
+if(fifteen)csv('outputs',outputRows)
 csv('summary',groups)
 csv('actions',actions)
 csv('attempts',audit)
@@ -279,17 +320,19 @@ writeFileSync(prefix+'account.json',JSON.stringify({variants,groups,actions,deta
 
 const dollars=x=>'$'+x.toFixed(7)
 const rate=(x,k)=>x[k]+' / '+dollars(x[k==='total'?'usd':k+'USD'])
-const report=['# PTC14 · 任务、等待与用量','',
+const report=['# PTC'+study+' · 任务、等待与用量','',
   '纳入 '+sessions.length+' 个完整会话，覆盖 '+paired.size+' 个完整配对。组别为 '+(variants.join('、')||'无')+'。共检查 '+attempts.length+' 份尝试记录。','',
   '同批次同题每组取重试编号最大的完整会话，验证失败仍计入。配对要求各组齐全且项目版本相同。墙钟秒从任务开始到模型结束，分组时间为各会话之和，排除启动和外部验证。','',
   '用量格为 token / USD。沿用 PTC12 每百万普通输入 8、缓存写入 10、缓存读取 0.40、输出 40 美元的估价。总输入包含普通输入和缓存读写，总量包含输入与输出。推理属于输出。','',
   '工具返回按一次普通输入估价，调用源码按一次输出估价，均由 ptc_counter 用 o200k_base 逐条计数，已与主线程用量重叠。捎带内容随完整工具返回计一次。','',
   '纯等待包括未请求终止的 wait 和仅轮询进程的空输入 write_stdin，按源码近似分类。空等指仍运行且未给出新输出或新句柄。等待秒为调用至返回的时间，等待费用是生成该调用的整次模型请求估价，已计入总额。','']
+if(fifteen)report.push('同一调用 ID 的多条返回分别计数，合计归入原调用的工具返回。以 Code Mode 的 Script 状态行为主返回，无匹配时取首条。额外返回单列，已含在工具返回中，不增加模型请求或延长调用时间。逐条记录见 '+prefix+'outputs.csv。','')
 function table(headers,rows){
   report.push('| '+headers.join(' | ')+' |','|---|'+'---:|'.repeat(headers.length-1))
   for(const row of rows)report.push('| '+row.join(' | ')+' |')
   report.push('')
 }
+if(sessions.some(t=>t.suite==='idle'))report.push('跨回合诊断按当前验收器重读两次最终答复、原始 stdout 和回执。将驱动程序按完成事件构造的 job_complete 正文计作第一次调用的额外返回，时间来自 idleInput，精度 0.1 秒。','')
 function section(title,rows,label=x=>x.variant){
   if(!rows.length)return
   report.push('## '+title,'')
@@ -301,6 +344,8 @@ function section(title,rows,label=x=>x.variant){
   table(['组','推理','工具返回','调用源码','wait','poll','仍在运行','移交进程','捎带完成 / 错误 / 进展 / 就绪'],
     rows.map(x=>[label(x),...['reasoning','returned','source'].map(k=>rate(x,k)),x.cells,x.polls,x.pending,x.handoff,
       [x.delivery_done,x.delivery_error,x.delivery_progress,x.delivery_ready].join(' / ')]))
+  if(fifteen)table(['组','额外返回条数','额外返回 token / USD','后台启动 / 结束 / 等待 / 取消','调度次数'],
+    rows.map(x=>[label(x),x.extraOutputs,rate(x,'extraReturned'),bgOps.map(op=>x['bg_'+op]).join(' / '),x.schedules]))
 }
 section('上游原题配对（Scheme 与 SQLGlot）',groups.filter(x=>x.group==='upstream'))
 section('配对合计（含受控任务）',groups.filter(x=>x.group==='paired'))

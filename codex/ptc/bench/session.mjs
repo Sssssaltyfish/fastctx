@@ -5,14 +5,16 @@ const variant=process.argv.find(v=>v.startsWith('--case='))?.slice(7)
 const suite=process.argv.find(v=>v.startsWith('--suite='))?.slice(8)??'ledger'
 const twelfth=process.env.PTC_STUDY==='12'
 const eleventh=process.env.PTC_STUDY==='11'||(twelfth&&['cache','singleton','criteria'].includes(suite))
-const fourteen=process.env.PTC_STUDY==='14'
+const fifteen=process.env.PTC_STUDY==='15'
+const fourteen=fifteen||process.env.PTC_STUDY==='14'
 const tenth=fourteen||twelfth||eleventh||process.env.PTC_STUDY==='10'
 const ordinary=tenth
 const ninth=tenth||process.env.PTC_STUDY==='9'
 const isolated=ninth||process.env.PTC_STUDY==='8'
 const library=suite==='clearing'
 if(!fourteen)assert.ok((eleventh?['cache','singleton','criteria']:['ledger','routes','trace','audit','large','search','parcel','clearing','cohort']).includes(suite))
-if(fourteen)assert.ok(['none','pre','lean','collect','progress','eta','parallel'].includes(variant)&&['scheme','sqlglot','flows','wake','overlap'].includes(suite))
+if(fifteen)assert.ok(['none','pre','lean','collect','bg','adaptive'].includes(variant)&&['signal','relay','inproc','join','idle','near','scheme','sqlglot'].includes(suite))
+else if(fourteen)assert.ok(['none','pre','lean','collect','progress','eta','parallel'].includes(variant)&&['scheme','sqlglot','flows','wake','overlap'].includes(suite))
 else if(twelfth)assert.ok(['none','pre','io','lean','hits','deferred'].includes(variant)&&['cache','singleton','criteria','parcel','cohort','clearing'].includes(suite))
 else if(eleventh)assert.ok(['none','pre','lean','tree','search','deferred','complete'].includes(variant))
 else if(tenth)assert.ok(['none','pre','run','shell','io','complete'].includes(variant)&&['clearing','cohort','parcel'].includes(suite))
@@ -36,7 +38,7 @@ let timingStep=0
 if(timing)assert.ok(!catalog&&suite==='trace'&&variant==='jq')
 if(shellProbe)assert.ok(!catalog&&!timing&&suite==='trace'&&variant==='bash')
 if(catalog||shellProbe)process.env.CPA_API_KEY='local-probe-only'
-const root=mkdtempSync(join(process.cwd(),fourteen?'trial14-':twelfth?'trial12-':eleventh?'trial11-':tenth?'trial10-':ninth?'trial9-':isolated?'trial8-':'trial3-'+suite+'-'+variant+'-')),home=join(root,'user'),profile=join(home,'.codex'),cwd=join(root,fourteen?'project':eleventh?'navidrome':'storefront')
+const root=mkdtempSync(join(process.cwd(),fifteen?'trial15-':fourteen?'trial14-':twelfth?'trial12-':eleventh?'trial11-':tenth?'trial10-':ninth?'trial9-':isolated?'trial8-':'trial3-'+suite+'-'+variant+'-')),home=join(root,'user'),profile=join(home,'.codex'),cwd=join(root,fourteen?'project':eleventh?'navidrome':'storefront')
 const tmp={HOME:home,USERPROFILE:home,LOCALAPPDATA:join(home,'local'),APPDATA:join(home,'roaming'),CODEX_HOME:profile,FASTCTX_TEST_BUILD_ID:randomUUID().slice(0,12),FASTCTX_TEST_RUNTIME_IDLE_MS:'1000',FASTCTX_LAZY_SHARED:'1'}
 import {proxy,prelude} from '../proxy.mjs'
 const cli=join(process.env.USERPROFILE,'.cargo','bin',ordinary?'codex.exe':'openai-codex.exe').replaceAll('\\','/')
@@ -53,7 +55,7 @@ tmp.FASTCTX_BASH='C:/Program Files/Git/bin/bash.exe'
 if(fastshell||variant==='bash')assert.ok(existsSync(tmp.FASTCTX_BASH),'Git Bash not installed')
 console.log(basename(root),fourteen?suite:tasks[0])
 for(const dir of [profile,join(home,'.fastctx'),tmp.LOCALAPPDATA,tmp.APPDATA,cwd,...(eleventh||fourteen?[]:[join(cwd,'src'),join(cwd,'test')])])mkdirSync(dir,{recursive:true})
-const data=fourteen?await (await import('./study14.mjs')).prepare(suite,cwd):null
+const data=fourteen?await (await import(fifteen?'./study15.mjs':'./study14.mjs')).prepare(suite,cwd,variant):null
 const prompts=fourteen?[data.prompt]:tasks
 const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/CODEX|HAPI|CHATGPT|OPENAI|KEY|TOKEN|SECRET|AUTH|PASSWORD|BROWSER_USE|FASTCTX/i.test(k)))
 env.PATH=[process.execPath.slice(0,process.execPath.lastIndexOf('\\')),...Object.entries(env).filter(([k])=>k.toLowerCase()==='path').map(([,v])=>v)].join(';')
@@ -174,10 +176,15 @@ for (const file of ordinary?['config.toml']:['openai-codex.config.toml','config.
 const probe=sync(cli,['-c','windows.sandbox=mxc','sandbox','--include-managed-config','--permission-profile',':workspace','--','cmd.exe','/d','/c','echo','MXC_OK'],{timeout:90000,env:{...env,...(ordinary?{}:{CPA_API_KEY:process.env.CPA_API_KEY}),USERPROFILE:process.env.USERPROFILE,HOME:process.env.USERPROFILE,LOCALAPPDATA:process.env.LOCALAPPDATA,APPDATA:process.env.APPDATA}})
 assert.equal(probe.trim(),'MXC_OK')
 log('probe','mxc')
-const observe=fourteen&&['collect','progress','eta','parallel'].includes(variant)
+const observe=fourteen&&['collect','progress','eta','parallel','bg','adaptive'].includes(variant)
 const source=!pre?'':['pre','old'].includes(variant)?readFileSync(new URL(variant+'.js',import.meta.url),'utf8'):prelude(cwd,observe?'lean':variant,{bounded})
 if(fourteen)log('limits',bounded)
-const bridge=pre?await proxy(host,env,cwd,log,source,observe?{mode:variant==='parallel'?'collect':variant,samples:data.samples}:null):null
+const idle=suite==='idle'?(await import('./study15.mjs')).idleProbe(log,variant):null
+const strictGrace=fifteen&&process.env.PTC15_STRICT_GRACE==='1'
+if(fifteen&&variant==='adaptive')log('strictGrace',strictGrace)
+const bridge=pre?await proxy(host,env,cwd,log,source,observe?{
+  mode:variant==='parallel'?'collect':variant,samples:data.samples,onReady:idle?.ready,strictGrace
+}:null):null
 log('setup',cli,profile,lab)
 const params=['app-server','--listen','stdio://','--log-dir',join(root,'log'),'-c','windows.sandbox=mxc']
 if(pre)params.push('--code-mode-host',bridge.url)
@@ -197,9 +204,10 @@ if(upstream){
  }
  for(const [k,v] of Object.entries({...tmp,FASTCTX_STRUCTURED:'1'}))settings['mcp_servers.fastctx.env.'+k]=v
 }
+const parallelMcp=variant==='parallel'||fifteen&&fastshell&&process.env.PTC15_PARALLEL==='1'
 if(fourteen){
  settings.approval_policy='never'
- if(variant==='parallel')settings['mcp_servers.fastctx.supports_parallel_tool_calls']=true
+ if(parallelMcp)settings['mcp_servers.fastctx.supports_parallel_tool_calls']=true
  if(pre)for(const k of ['replace',...(fastshell?['run']:[])])settings['mcp_servers.fastctx.tools.'+k+'.approval_mode']='approve'
 }
 if(library)Object.assign(settings,{
@@ -234,9 +242,13 @@ createInterface({input:server.stdout}).on('line',line=>{
   const {resolve,reject}=pending.get(m.id);pending.delete(m.id)
   if(m.error)reject(Error(m.error.message.slice(0,300)));else resolve(m.result);return
  }
- if(m.method==='turn/started'&&p.threadId===threadId)turnId=p.turn.id
+ if(m.method==='turn/started'&&p.threadId===threadId){
+   turnId=p.turn.id
+   if(idle)log('idleTurn',p.turn.id)
+ }
  if(m.method==='rawResponseItem/completed'&&p.threadId===threadId&&(!turnId||p.turnId===turnId)){
   const a=p.item
+  if(idle&&a.type==='function_call_output'&&a.call_id==null){log('idleInput',a.name);return}
   if(['custom_tool_call','function_call'].includes(a.type))trace('call',{id:a.call_id,name:a.name,ns:a.namespace,code:a.input??a.arguments})
   if(['custom_tool_call_output','function_call_output'].includes(a.type)){
    const body=typeof a.output==='string'?a.output:(Array.isArray(a.output)?a.output:[]).map(b=>b.type==='input_text'?b.text:'').join('')
@@ -254,6 +266,7 @@ createInterface({input:server.stdout}).on('line',line=>{
     bridge.command(a.processId,m.method==='item/completed')
     log('nativeState',a.processId,m.method)
   }
+  if(idle&&p.threadId===threadId&&m.method==='item/completed'&&a.type==='commandExecution')idle.native(a)
   if(a.type==='mcpToolCall'&&((a.server==='fastctx'&&(a.tool==='replace'||(fastshell&&a.tool==='run')))||a.server==='bulletins')){
    if(m.method==='item/started')pendingReview.add(a.id)
    else pendingReview.delete(a.id)
@@ -276,7 +289,7 @@ try{
  if(fourteen&&pre){
    const parallel=effective.config.mcp_servers?.fastctx?.supports_parallel_tool_calls===true
    log('parallel',parallel)
-   assert.equal(parallel,variant==='parallel')
+   assert.equal(parallel,parallelMcp)
  }
  const servers=(await rpc('mcpServerStatus/list',{})).data
  const tools=servers.find(x=>x.name==='fastctx')
@@ -315,6 +328,16 @@ for(const [i,task] of prompts.entries()){completed=false;turnId=undefined;log('s
     break
   }
  if(!completed){process.exitCode=1;break}
+ if(idle){
+   const input=await idle.next()
+   if(input){
+     const resumed=new Promise(r=>done=r)
+     completed=false
+     await rpc('turn/start',{threadId,input:[],toolOutput:input,effort:'medium'})
+     await resumed
+     if(!completed){process.exitCode=1;break}
+   }
+ }
   if(timing){assert.equal(timingStep,7);break}
   if(shellProbe){assert.equal(timingStep,5);break}
 

@@ -26,13 +26,33 @@ export class Estimates {
     this.#history.set(key,recent)
   }
 
-  estimate(key,elapsedMs) {
+  #stable(key,elapsedMs) {
     const recent=this.#history.get(key)
     if(!recent||recent.length<5||!Number.isFinite(elapsedMs)||elapsedMs<0)return null
     const lo=Math.min(...recent),hi=Math.max(...recent)
     // Reject short or mixed-speed runs before checking which runs survived.
     // Do not extrapolate a tail from one or two slow executions.
-    if(lo<5000||hi>1.75*lo||recent.filter(ms=>ms>elapsedMs).length<3)return null
+    const surviving=recent.filter(ms=>ms>elapsedMs)
+    if(lo<5000||hi>1.75*lo||surviving.length<3)return null
+    return {lo,hi,surviving}
+  }
+
+  // On a peer's completion only, allow a short grace period for another
+  // predictable result. A wrong guess cannot extend the caller's own wait.
+  grace(key,elapsedMs,strict=false){
+    const stable=this.#stable(key,elapsedMs)
+    if(!stable)return 0
+    const upper=Math.ceil(stable.hi-elapsedMs+250)
+    if(strict)return upper<=2000?upper:0
+    const soon=stable.surviving.filter(ms=>ms-elapsedMs<=2000)
+    if(soon.length<0.75*stable.surviving.length)return 0
+    return Math.min(2000,upper)
+  }
+
+  estimate(key,elapsedMs) {
+    const window=this.#stable(key,elapsedMs)
+    if(!window)return null
+    const {lo,hi}=window
     // Pad the observed envelope and round outwards on a fixed grid. These
     // are coarse hints, not confidence limits or a promised completion time.
     const step=hi<60000?5:hi<180000?15:60

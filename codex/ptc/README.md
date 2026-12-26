@@ -683,3 +683,106 @@ archive check requires the study 13 logs. Run `flows14.mjs` only once
 per results folder. Use `wake-none` to inspect native command state
 changes and `wake-collect` with `PTC14_CHECK_READY=1` to test the
 snapshot helper. Keep these guided diagnostics out of primary comparisons.
+
+### Study 15 · completion events and cross-cell results
+
+The `bg` and `adaptive` arms add one binding. The producer cell remains
+alive through an injected top-level await. The host keeps its JSON result
+in the same session and resolves readers through private gRPC callbacks.
+Ordinary commands still use their original dispatch and permissions.
+
+```js
+// Cell 1
+bg("unit",run("npm test"))
+bg("lint",run("npm run lint"))
+```
+
+```js
+// Cell 2
+const first=await Promise.race(["unit","lint"].map(async name=>[name,await bg(name)]))
+text([first[0],first[1].exitCode])
+```
+
+```js
+// Cell 3
+const results=await Promise.all([bg("unit"),bg("lint")])
+text(results.map(r=>r.exitCode))
+```
+
+Use a fresh ASCII name of 1–64 letters, digits, dots, underscores or
+hyphens. There are 64 slots per session, 1 MiB per encoded result and
+8 MiB total. Register jobs at the top level before the cell finishes.
+Let the source reach its end normally. Explicit `exit()` terminates the
+isolate and cancels unfinished publications. Use structured results for
+data processing. A reader receives the saved value or rejection.
+Termination of the producer rejects pending readers.
+A losing reader can disappear while the producer keeps running. If both
+jobs settled before the race began, arrival at the new reader may differ
+from the original finish order. Keep timestamps in the results if needed.
+A job expression starts before its registration, so use unique names
+even when the underlying operation has side effects.
+
+An unclaimed settlement sends a short readiness message via `notify`.
+A reader already waiting receives the value directly. The ordinary
+outer `wait` can also end early when a notification arrives or one of up
+to eight other yielded cells has a result. The bridge holds one host
+observation per peer during that wait. `YieldObservation` releases the
+current observation and preserves the running cell. Results still follow
+the bounded delivery rules in study 14. Other exec results still use
+opportunistic collection. Active model generation is left undisturbed.
+
+`adaptive` coalesces ordinary completions when a single command in the
+selected cell is likely to finish soon. Apply the study 14 stability
+filter, then require 75% of surviving samples to finish within two
+seconds. Wait up to the lesser of two seconds and the longest remaining
+sample plus 250 ms, always bounded by the original wait. Explicit
+notifications and observed errors bypass the grace period. No ETA text
+is added to the model context. The earlier strict experiment requires
+even the padded maximum to fit.
+
+The `idle` diagnostic alone keeps a client listening after the first final
+answer. A native process exit or an unclaimed bg result triggers one
+`turn/start` with `input: []` and `toolOutput.kind: "toolResult"`. It uses
+the same loaded thread. Sessions and pending values are in memory. The
+regular proxy creates no turns by itself.
+
+Use the study 14 setup and launch from an empty results folder.
+`near15.mjs` calibrates five local FastCtx runs once. The parallel switch
+sets `supports_parallel_tool_calls` on the benchmark's FastCtx MCP server.
+It applies server-wide. Keep dependent edits ordered.
+
+```powershell
+$env:PTC_STUDY = '15'
+$env:PTC14_LIMITS = '1'
+$env:PTC15_PARALLEL = '0'
+node "$bench/verify15.mjs"
+node "$bench/near15.mjs"
+node "$bench/batch.mjs" d1 signal-none signal-pre signal-collect signal-bg signal-adaptive
+node "$bench/batch.mjs" e1 relay-none relay-pre relay-lean relay-collect relay-bg relay-adaptive
+node "$bench/batch.mjs" j1 join-bg join-adaptive
+$env:PTC15_PARALLEL = '1'
+node "$bench/batch.mjs" j2 join-bg join-adaptive
+node "$bench/batch.mjs" idle idle-none idle-pre idle-bg
+$env:PTC15_STRICT_GRACE = '1'
+node "$bench/batch.mjs" n1 near-none near-pre near-collect near-bg near-adaptive
+$env:PTC15_STRICT_GRACE = '0'
+node "$bench/batch.mjs" n2 near-none near-pre near-collect near-bg near-adaptive
+node "$bench/batch.mjs" p1 inproc-none inproc-pre inproc-lean inproc-collect inproc-bg inproc-adaptive
+node "$bench/stats14.mjs" --batch=d1 --report=signal
+node "$bench/stats14.mjs" --batch=e1 --report=relay
+node "$bench/stats14.mjs" --batch=p1 --report=inproc
+node "$bench/stats14.mjs" '--batch=j1,j2' --report=join
+node "$bench/stats14.mjs" '--batch=n1,n2' --report=near
+node "$bench/stats14.mjs" --batch=idle --report=idle
+node "$bench/stats14.mjs" '--batch=d1,e1,n2,p1' '--variants=none,pre,collect,bg,adaptive' --report=current
+```
+
+`signal` compares the sender's timestamp, the first model action on a
+notification and the other cell's completion. `relay` allows free choice
+of orchestration. `inproc` requires separate tools in Code Mode, and
+`join` prescribes cross-cell bg. All three use the same first-receipt
+deadline and verify both records, the acknowledgement and real overlap.
+`near` places the two completions about one second apart. Keep the
+prescribed and free-choice cases separate. The two-turn diagnostic
+requires an explicit batch filter. Multiple notification bodies with one
+call ID are counted separately, without inventing model requests.

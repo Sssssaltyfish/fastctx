@@ -1,8 +1,8 @@
 // Optional Code Mode observer. A yielded program owns its nested results.
-// Probe the complete *cell* only at another result boundary, never re-run it.
+// Collect public cell results at output boundaries or while waiting for a peer.
 import {randomUUID} from 'node:crypto'
-import {once} from 'node:events'
-import {field as f,fields,frame,frames,get,str,replace,message as m} from './grpc.mjs'
+import {field as f,fields,frames,get,str,replace,message as m} from './grpc.mjs'
+import {background,unary} from './background.mjs'
 import {Estimates,commandKey} from './eta.mjs'
 
 const text=value=>f(2,f(1,f(1,value)))
@@ -27,22 +27,9 @@ function preview(data,cap){
   const prefix=Buffer.from(parts).subarray(0,Math.max(0,cap-note.length)).toString().replace(/\uFFFD$/,'')
   return m(...outcome.filter(x=>x.tag!==2).map(x=>x.raw),text((note+prefix).slice(0,cap)))
 }
-async function inspect(up,state,cell){
-  const req=up.request({':method':'POST',':path':'/codex.code_mode.v1.CodeModeHost/Wait',
-    'content-type':'application/grpc','te':'trailers','grpc-accept-encoding':'identity'})
-  const id=randomUUID()
-  const packet=m(f(1,state.id),f(2,cell.id),f(3,id),f(4,1),f(5,cell.cap))
-  const chunks=[]
-  let status
-  const observe=h=>{if(h['grpc-status']!=null)status=h['grpc-status']}
-  req.on('response',observe);req.on('trailers',observe);req.on('data',b=>chunks.push(b))
-  const done=once(req,'end')
-  req.end(frame(packet))
-  await done
-  if(status!=='0')throw Error('host probe failed, gRPC '+status)
-  const buf=Buffer.concat(chunks)
-  if(buf.length<5||buf[0]||buf.readUInt32BE(1)!==buf.length-5)throw Error('unexpected host probe frame')
-  return get(fields(buf.subarray(5)),1)
+async function inspect(up,state,cell,id=randomUUID(),limit=1){
+  const packet=m(f(1,state.id),f(2,cell.id),f(3,id),f(4,limit),f(5,cell.cap))
+  return get(fields(await unary(up,'Wait',packet)),1)
 }
 function callInfo(ev){
   const name=str(fields(get(ev,6)),1)
@@ -65,8 +52,10 @@ function success(ev){
     return (result.exitCode??result.exit_code)===0
   }catch{return false}
 }
-export function observationBridge(up,log,{mode,samples=[]}){
-  if(!['collect','progress','eta'].includes(mode))throw Error('invalid observation mode')
+export function observationBridge(up,log,{mode,samples=[],onReady,strictGrace=false}){
+  const bg=['bg','adaptive'].includes(mode)?background(up,log,onReady):null
+  const progress=['progress','eta'].includes(mode)
+  if(!bg&&!progress&&mode!=='collect')throw Error('invalid observation mode')
   const states=new Map(),native=new Map()
   function state(id){
     if(!states.has(id))states.set(id,{id,cells:new Map(),invocations:new Map(),delivered:new Map(),estimates:new Estimates(samples)})
@@ -79,6 +68,7 @@ export function observationBridge(up,log,{mode,samples=[]}){
   function tool(ev){
     if(!get(ev,6))return
     const s=state(str(ev,1)),cell=lookup(s,str(ev,3)),key=str(ev,4)
+    if(bg?.accept(s,ev,cell))return true
     const info=callInfo(ev)
     log('dispatched',cell.id,info.label)
     cell.pending.add(info)
@@ -92,7 +82,11 @@ export function observationBridge(up,log,{mode,samples=[]}){
     const {cell,info}=match
     cell.pending.delete(info)
     cell.completed++
-    if(mode==='eta'&&info.key)s.estimates.observe(info.key,success(ev)?ms()-info.start:null)
+    if((mode==='eta'||mode==='adaptive')&&info.key){
+      const ok=success(ev)
+      if(!ok)cell.unsuccessful=true
+      s.estimates.observe(info.key,ok?ms()-info.start:null)
+    }
   }
   function stage(s,cell){
     const calls=[...cell.pending]
@@ -101,6 +95,64 @@ export function observationBridge(up,log,{mode,samples=[]}){
     const label=one?one.label:calls.length+' active'
     const range=mode==='eta'&&one?.key&&s.estimates.estimate(one.key,ms()-one.start)
     return [label,cell.completed?cell.completed+' returned':'',range].filter(Boolean).join(', ')
+  }
+  // Only the observation is interrupted. Neither the peer nor the requested
+  // cell is cancelled. The native client keeps its original wait deadline.
+  function release(s,id){
+    unary(up,'YieldObservation',m(f(1,s.id),f(3,id))).catch(e=>log('yieldError',e.message))
+  }
+  function wake(s,watch,source,kind){
+    if(!watch||watch.sent)return
+    const owner=watch.cell
+    const fire=()=>{
+      if(owner.watch!==watch||watch.sent)return
+      watch.sent=true
+      log('wake',source,owner.id,kind)
+      release(s,watch.id)
+    }
+    if(kind==='done'&&mode==='adaptive'&&owner.pending.size===1&&!s.cells.get(source)?.unsuccessful){
+      const [job]=owner.pending
+      const delay=s.estimates.grace(job.key,ms()-job.start,strictGrace)
+      log('schedule',source,owner.id,delay)
+      if(delay){
+        watch.timer??=setTimeout(fire,delay)
+        return
+      }
+    }
+    // Flush the request and any native notification before yielding.
+    setImmediate(fire)
+  }
+  const failed=out=>get(out,4)||get(out,5)&&str(fields(get(out,5)),1)
+  function listen(s,owner,id,limit){
+    const watch=owner.watch={cell:owner,id,peers:[]}
+    for(const peer of s.cells.values()){
+      if(peer===owner||!peer.yielded||peer.busy||peer.probing)continue
+      if(watch.peers.length===8)break
+      if(peer.cache){
+        if(!peer.notified)wake(s,watch,peer.id,'cached')
+        continue
+      }
+      watch.peers.push(peer)
+      const key=peer.listening=randomUUID()
+      log('listen',peer.id,owner.id,limit)
+      peer.probing=inspect(up,s,peer,key,limit).then(raw=>{
+        if(!raw)return
+        const out=fields(raw)
+        if(get(out,3)&&!get(out,2))return
+        peer.cache=raw
+        peer.notified=false
+        if(peer.busy||peer.publisher&&!get(out,2)&&!failed(out))return
+        wake(s,watch,peer.id,failed(out)?'error':'done')
+      }).catch(e=>log('listenError',peer.id,e.message))
+        .finally(()=>{peer.listening=null;peer.probing=null})
+    }
+    return watch
+  }
+  function retire(s,watch){
+    if(!watch||watch.cell.watch!==watch)return
+    clearTimeout(watch.timer)
+    watch.cell.watch=null
+    for(const peer of watch.peers)if(peer.listening)release(s,peer.listening)
   }
   // Only one owner per session/cell. An explicit wait that races a probe
   // waits for its result before asking the host, and receives any cached data.
@@ -136,7 +188,7 @@ export function observationBridge(up,log,{mode,samples=[]}){
     }
     if(get(out,3)){
       owner.yielded=true
-      if(mode!=='collect'){
+      if(progress){
         const note=stage(s,owner)
         if(owner.last!==note&&append(owner.id,'progress','\n[cell '+owner.id+' '+note+']'))owner.last=note
       }
@@ -157,7 +209,7 @@ export function observationBridge(up,log,{mode,samples=[]}){
     for(const c of others){
       if(c.busy||!s.cells.has(c.id))continue
       if(!c.cache){
-        if(mode!=='collect'&&c.pending.size){
+        if(progress&&c.pending.size){
           const note=stage(s,c)
           if(note!==c.last&&append(c.id,'progress','\n[cell '+c.id+' '+note+']'))c.last=note
         }
@@ -167,7 +219,8 @@ export function observationBridge(up,log,{mode,samples=[]}){
       const error=get(result,5)&&str(fields(get(result,5)),1)
       const kind=partial?'progress':error||get(result,4)?'error':'done'
       const line='\n[cell '+c.id+' '+kind+']\n'+(printed??'')+(error?'\n'+error:'')
-      if(printed!==null&&append(c.id,kind,line)){
+      const silent=c.publisher&&kind==='done'&&printed===''
+      if(silent||printed!==null&&append(c.id,kind,line)){
         c.cache=null
         if(!partial){
           s.cells.delete(c.id)
@@ -181,11 +234,33 @@ export function observationBridge(up,log,{mode,samples=[]}){
     return m(raw,...extra)
   }
   function rpc(method){
-    if(method==='SubscribeToToolCalls')return {response:frames(raw=>{tool(fields(raw));return raw})}
+    if(bg&&method==='OpenSession'){
+      let session
+      return {response:frames(raw=>{
+        const ev=fields(raw)
+        if(get(ev,1))session=state(str(fields(get(ev,1)),1))
+        if(!session)return raw
+        if(get(ev,2)&&bg.cancel(session,str(fields(get(ev,2)),1)))return
+        if(get(ev,3)){
+          const source=str(fields(get(ev,3)),3)
+          log('notification',source)
+          for(const c of session.cells.values())if(c.watch)wake(session,c.watch,source,'notify')
+        }
+        if(get(ev,5))bg.closed(session,str(fields(get(ev,5)),2))
+        return raw
+      })}
+    }
+    if(method==='SubscribeToToolCalls')return {response:frames(raw=>tool(fields(raw))?undefined:raw)}
     if(method==='CompleteToolCall')return {request:frames(raw=>{complete(fields(raw));return raw})}
-    if(method==='CloseSession')return {request:frames(raw=>{states.delete(str(fields(raw),1));return raw})}
+    if(method==='CloseSession')return {request:frames(raw=>{
+      const id=str(fields(raw),1),s=states.get(id)
+      if(s)for(const cell of s.cells.values())retire(s,cell.watch)
+      states.delete(id)
+      return raw
+    })}
     if(!['Execute','Wait','Terminate'].includes(method))return
-    let s,cell,cap,target
+    let s,cell,cap,target,watch
+    const request=Symbol()
     const enter=raw=>{
       const args=fields(raw)
       s=state(str(args,1))
@@ -202,17 +277,25 @@ export function observationBridge(up,log,{mode,samples=[]}){
       return replace(ev,2,await deliver(s,cell,get(ev,2),cap))
     })}
     return {
+      close(){
+        if(cell?.busy!==request)return
+        retire(s,watch)
+        cell.busy=false
+      },
       request:frames(async raw=>{
         const args=enter(raw)
         target=str(args,2)
         cell=s.cells.get(target)
         if(cell){
-          cell.busy=true
+          cell.busy=request
+          if(cell.listening)release(s,cell.listening)
           await cell.probing?.catch(()=>{})
+          if(bg&&cell.busy===request&&method==='Wait'&&cap>=96)watch=listen(s,cell,str(args,3),number(args,4,10000))
         }
         return raw
       }),
       response:frames(async raw=>{
+        retire(s,watch)
         const ev=fields(raw)
         if(!cell){
           const previous=s.delivered.get(target)
@@ -235,13 +318,13 @@ export function observationBridge(up,log,{mode,samples=[]}){
           }
           cell.cache=null
         }
-        cell.busy=false
+        if(cell.busy===request)cell.busy=false
         if(!result){s.cells.delete(cell.id);return raw}
         return f(1,await deliver(s,cell,result,cap))
       })
     }
   }
-  return {rpc,
+  return {rpc,background:bg,
     command(id,done){
       if(!/^\d+$/.test(String(id)))return
       native.set(String(id),!!done)
