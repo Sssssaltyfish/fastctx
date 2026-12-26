@@ -120,6 +120,36 @@ fn background_status_tracks_only_known_jobs_and_consumes_terminal_entries_explic
 }
 
 #[test]
+fn ptc_budget_is_checked_before_execution_and_leaves_structured_streams_intact() {
+    let _serial = shell_contract_guard();
+    let temp = tempfile::tempdir().unwrap();
+    let mut command = shell_command(temp.path(), None);
+    command.env("FASTCTX_PTC", "1");
+    let mut session = McpSession::start(command);
+    let response = session.call(
+        "run",
+        serde_json::json!({
+            "command": "echo ran > marker.txt", "login_shell": false, "max_tokens": 1
+        }),
+    );
+    assert_eq!(response["result"]["isError"], true, "{response}");
+    assert!(mcp_text(&response).contains("max_tokens"));
+    assert!(!temp.path().join("marker.txt").exists());
+    let response = session.call(
+        "run",
+        serde_json::json!({
+            "command": "printf 'hello\\nhello\\n'; printf '%05000d' 1 >&2; exit 9",
+            "login_shell": false, "data": true, "max_tokens": 16
+        }),
+    );
+    let data = &response["result"]["structuredContent"];
+    assert_eq!(data["stdout"], "hello\nhello\n");
+    assert_eq!(data["stderr"].as_str().unwrap().len(), 5000);
+    assert_eq!(data["exitCode"], 9);
+    assert!(session.close().success());
+}
+
+#[test]
 fn code_mode_preserves_json_even_when_stderr_overflows_its_pipe() {
     let _serial = shell_contract_guard();
     let temp = tempfile::tempdir().unwrap();

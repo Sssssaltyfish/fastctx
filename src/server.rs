@@ -159,6 +159,20 @@ impl FastCtxServer {
                 )
                 .into();
                 properties.insert("readable".into(), flag);
+                if session.environment.var("FASTCTX_PTC").as_deref() == Ok("1") {
+                    match route.attr.name.as_ref() {
+                        "glob" => {
+                            properties.insert("tree".into(), serde_json::json!({"type":"boolean"}));
+                        }
+                        "run" => {
+                            properties.insert(
+                                "max_tokens".into(),
+                                serde_json::json!({"type":"integer","minimum":16}),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
         let definitions = tool_router.list_all();

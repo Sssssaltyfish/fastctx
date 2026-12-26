@@ -458,6 +458,7 @@ fn glob_offset_pages_reassemble_without_duplicates_or_gaps_across_a_matrix() {
         while offset < expected.len() {
             let output = text(glob_files(GlobRequest {
                 data: false,
+                tree: false,
                 pattern: fastctx::glob_filter::GlobPatterns::One("**/*.dat".to_string()),
                 path: Some(normalized(&root)),
                 filter_mode: Some(FilterMode::All),

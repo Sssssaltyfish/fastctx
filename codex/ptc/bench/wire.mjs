@@ -1,6 +1,9 @@
 import {readFileSync} from 'node:fs'
 import https from 'node:https'
 export function guideFor(variant){
+  if(variant==='overview')return guideFor('batchread')
+    .replace('type Paths=', '// Compact tree with file counts and Git status.\ndeclare function tree_text(path?:string):Promise<void>\ntype Paths=')
+    .replace('// read_text also','// run_text also accepts maxTokens?:number (>=16). Tail-biased, exit status included.\n// read_text also')
   if(variant==='batchread')return guideFor('fastshell').replace('// Paths, globs or hits. Lines start at 1. Limit per file.',
     '// Batch paths,globs or hits in one call. read auto-pages. 1-based lines. Limit per file.')
   if(['compact','fastshell'].includes(variant)){
@@ -62,7 +65,7 @@ export function strip(body,variant,isolated=false){
     if(item.role!=='developer'&&item.role!=='system')continue
     for(const block of item.content??[]){
       if(typeof block.text!=='string')continue
-      const line=['fastshell','batchread'].includes(variant)
+      const line=['fastshell','batchread','overview'].includes(variant)
         ? /^- mcp__fastctx: Local-file tools: inspect \(max 32 text ranges\), search, replace\. Bash and background jobs\.\r?\n/gm
         : /^- mcp__fastctx: Local-file tools: inspect \(max 32 text ranges\), search, replace\.\r?\n/gm
       block.text=block.text.replace(line,()=>{removed++;return ''})
@@ -73,11 +76,12 @@ export function strip(body,variant,isolated=false){
   if(old)throw Error('Unexpected legacy surface '+old.length)
   if(removed!==expected)throw Error('Deferred lines removed '+removed)
   const header=JSON.stringify(body.input.filter(x=>['developer','system','user'].includes(x.role)))
-  const compact=['compact','fastshell','batchread'].includes(variant)
+  const compact=['compact','fastshell','batchread','overview'].includes(variant)
+  if(header.includes('declare function tree_text(')!==(variant==='overview'))throw Error('Incorrect tree declaration')
   if(compact&&(!header.includes('glob_text,grep_text,read_text,replace_text,run_text take the same arguments')||
      !header.includes('read_text also accepts cursor?')||!header.includes('declare function run(')||
      !header.includes(variant==='compact'?'// PowerShell. Live sessionId':'// Git Bash, noninteractive.')||
-     /declare function \w+_text\(|Bash and background jobs\./.test(header)))throw Error('Incorrect compact declaration')
+     /declare function (?!tree_text\()\w+_text\(|Bash and background jobs\./.test(header)))throw Error('Incorrect compact declaration')
   const visible=name=>compact&&name.endsWith('_text')?header.includes(name):header.includes('declare function '+name+'(')
   const study6=compact||['neutral','short','bash','named'].includes(variant)
   const extended=study6||['rules','write','edit','jq','rg'].includes(variant)
@@ -121,7 +125,7 @@ export function forward(body,url,key,res,log,attempt=0){
         return
       }
     }
-    if(r.statusCode===200&&['4','5','6','7','8'].includes(process.env.PTC_STUDY))watchUsage(r,log)
+    if(r.statusCode===200&&['4','5','6','7','8','9'].includes(process.env.PTC_STUDY))watchUsage(r,log)
     res.writeHead(r.statusCode,{'Content-Type':r.headers['content-type']??'text/event-stream'})
     r.on('error',()=>res.destroy())
     r.pipe(res)

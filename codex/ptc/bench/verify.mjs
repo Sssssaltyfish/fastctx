@@ -1,8 +1,8 @@
 // Exercise the real MCP server from a fresh JS context with the same bindings as Code Mode.
-import {spawn} from 'node:child_process'
+import {spawn,execFileSync} from 'node:child_process'
 import {createInterface} from 'node:readline'
 import {once} from 'node:events'
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs'
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,renameSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 import {runInNewContext} from 'node:vm'
 import assert from 'node:assert/strict'
@@ -17,8 +17,9 @@ for(const [p,s] of Object.entries({
   'src/b.ts':'other\n','src/[id].ts':'route\n','src/i.ts':'plain\n',
   'large.txt':'word 123\n'.repeat(130000)
 }))writeFileSync(join(cwd,p),s)
-const exe=resolve(process.env.PTC_FASTCTX)
-const shell=process.argv.includes('--fastshell')
+const overview=process.argv.includes('--overview')
+const exe=resolve(overview?process.env.PTC9_FASTCTX??process.env.PTC_FASTCTX:process.env.PTC_FASTCTX)
+const shell=overview||process.argv.includes('--fastshell')
 const child=spawn(exe,shell?['serve','--enable-shell']:['serve'],{cwd,windowsHide:true,env:{...process.env,HOME:root,USERPROFILE:root,
   FASTCTX_STANDALONE:'1',FASTCTX_PTC:'1',FASTCTX_STRUCTURED:'1',FASTCTX_READ_TOKEN_BUDGET:'220'}})
 const pending=new Map()
@@ -77,7 +78,39 @@ try{
     return h
   }
   if(shell){
-    const h=fresh('fastshell')
+    const h=fresh(overview?'overview':'fastshell')
+    if(overview){
+      await h.tree_text()
+      const tree=emitted.pop()
+      assert.match(tree,/src\//)
+      assert.ok(!tree.includes('build/')&&!tree.includes('.git/'))
+      // Move the mock metadata outside this disposable checkout before testing real Git.
+      renameSync(join(cwd,'.git'),join(root,'mock-git'))
+      await h.tree_text()
+      assert.match(emitted.pop(),/not a git repository/)
+      const git=(...args)=>execFileSync('git',args,{cwd,windowsHide:true})
+      git('init','-q')
+      git('add','.')
+      git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','Snapshot')
+      await h.tree_text()
+      const clean=emitted.pop()
+      assert.match(clean,/git clean/)
+      assert.match(clean,/AGENTS\.md 0/)
+      writeFileSync(join(cwd,'src','AGENTS.md'),'Use src for library code.\n')
+      await h.tree_text('src')
+      const dirty=emitted.pop()
+      assert.match(dirty,/a\.ts/)
+      assert.match(dirty,/\?\? AGENTS\.md/)
+      console.log('tree',clean,dirty)
+      await h.run_text('seq 1 5000; echo END',{maxTokens:60})
+      const tail=emitted.pop()
+      assert.match(tail,/END[\s\S]*exited 0/)
+      assert.ok(tail.length<400)
+      await h.run_text('for i in {1..72};do echo "warning: in the working copy of \'file$i\', LF will be replaced by CRLF the next time Git touches it";done; echo END')
+      assert.match(emitted.pop(),/72 Git LF -> CRLF warnings[\s\S]*END/)
+      await assert.rejects(h.run('echo NO',{maxTokens:30}),/Unknown run option/)
+      await assert.rejects(h.run_text('echo NO',{maxTokens:1}),/maxTokens/)
+    }
     assert.equal(h.ALL_TOOLS.length,0)
     assert.equal(Object.keys(h.tools).length,0)
     const r=await h.run('[[ -n $BASH_VERSION && -f a.ts ]] || exit 1; echo "引号 $((3+4))" | tail -1; echo err >&2; exit 17',{cwd:'src'})

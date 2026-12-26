@@ -117,6 +117,7 @@ pub(crate) fn decode_stream(bytes: &[u8], explicit: Option<OutputEncoding>) -> (
 pub(crate) fn decode_run(
     lines: &[EncodedLine<'_>],
     explicit: Option<OutputEncoding>,
+    compact: bool,
 ) -> DecodedLines {
     let plan = explicit.map_or_else(
         || automatic_run_plan(lines),
@@ -125,7 +126,7 @@ pub(crate) fn decode_run(
             requested: true,
         },
     );
-    decode_lines(lines, plan)
+    decode_lines(lines, plan, compact)
 }
 
 /// Decodes a job page without automatic detection.
@@ -145,7 +146,7 @@ pub(crate) fn decode_job(
             kind: DecodeKind::Whatwg(UTF_8),
             requested: false,
         });
-    decode_lines(lines, plan)
+    decode_lines(lines, plan, false)
 }
 
 fn automatic_run_plan(lines: &[EncodedLine<'_>]) -> DecodePlan {
@@ -188,7 +189,7 @@ fn bom_plan(lines: &[EncodedLine<'_>]) -> Option<DecodePlan> {
         })
 }
 
-fn decode_lines(lines: &[EncodedLine<'_>], plan: DecodePlan) -> DecodedLines {
+fn decode_lines(lines: &[EncodedLine<'_>], plan: DecodePlan, compact: bool) -> DecodedLines {
     let mut decoded = DecodedLines {
         transcoding_note: (!plan.is_utf8()).then(|| {
             if plan.requested {
@@ -212,12 +213,16 @@ fn decode_lines(lines: &[EncodedLine<'_>], plan: DecodePlan) -> DecodedLines {
             continue;
         }
         let source = decode_bytes(line.bytes, plan.kind);
-        let (text, shown_end, truncated) =
-            present_line(&source.text, line.total_bytes, line.known_truncated);
+        let (text, shown_end, tail_start, truncated) = present_line(
+            &source.text,
+            line.total_bytes,
+            line.known_truncated,
+            compact,
+        );
         let invalid_sequences = source
             .invalid_offsets
             .iter()
-            .filter(|offset| **offset < shown_end)
+            .filter(|offset| **offset < shown_end || **offset >= tail_start)
             .count() as u64;
         decoded.invalid_sequences = decoded.invalid_sequences.saturating_add(invalid_sequences);
         decoded.invalid_sequences_per_line.push(invalid_sequences);
@@ -228,7 +233,12 @@ fn decode_lines(lines: &[EncodedLine<'_>], plan: DecodePlan) -> DecodedLines {
     decoded
 }
 
-fn present_line(text: &str, total_bytes: u64, known_truncated: bool) -> (String, usize, bool) {
+fn present_line(
+    text: &str,
+    total_bytes: u64,
+    known_truncated: bool,
+    compact: bool,
+) -> (String, usize, usize, bool) {
     let mut characters = text.char_indices();
     let mut shown_end = text.len();
     for _ in 0..MAX_PRESENTED_LINE_CHARS {
@@ -243,11 +253,22 @@ fn present_line(text: &str, total_bytes: u64, known_truncated: bool) -> (String,
         false
     };
     let truncated = known_truncated || has_more_characters;
+    let mut tail_start = text.len();
+    if truncated && compact {
+        let head = MAX_PRESENTED_LINE_CHARS / 10;
+        shown_end = text.char_indices().nth(head).map_or(text.len(), |(i, _)| i);
+        tail_start = text
+            .char_indices()
+            .rev()
+            .nth(MAX_PRESENTED_LINE_CHARS - head - 1)
+            .map_or(shown_end, |(i, _)| i.max(shown_end));
+    }
     let mut shown = text[..shown_end].to_string();
     if truncated {
         shown.push_str(&format!("... [line truncated: {total_bytes} bytes total]"));
+        shown.push_str(&text[tail_start..]);
     }
-    (shown, shown_end, truncated)
+    (shown, shown_end, tail_start, truncated)
 }
 
 fn decode_bytes(bytes: &[u8], kind: DecodeKind) -> DecodedBytes {
@@ -403,7 +424,7 @@ mod tests {
             legacy_text: None,
             known_truncated: false,
         };
-        let decoded = decode_run(&[wide], None);
+        let decoded = decode_run(&[wide], None, false);
         assert_eq!(decoded.lines, ["ab"]);
         assert_eq!(
             decoded.transcoding_note.as_deref(),

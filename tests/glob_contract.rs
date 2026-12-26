@@ -11,6 +11,7 @@ use fastctx::glob_tool::{FilterMode, GlobRequest};
 fn request(path: &std::path::Path, pattern: &str) -> GlobRequest {
     GlobRequest {
         data: false,
+        tree: false,
         pattern: GlobPatterns::One(pattern.to_string()),
         path: Some(normalized(path)),
         filter_mode: None,

@@ -5,7 +5,8 @@ import {guideFor} from './wire.mjs'
 const read=f=>readFileSync(f,'utf8')
 const rows=f=>existsSync(f)?read(f).trim().split('\n').filter(Boolean).map(s=>JSON.parse(s)):[]
 const progress=process.argv.includes('--progress')
-const eighth=process.argv.includes('--study8')
+const ninth=process.argv.includes('--study9')
+const eighth=ninth||process.argv.includes('--study8')
 const seventh=eighth||process.argv.includes('--study7')
 const sixth=seventh||process.argv.includes('--study6'),fifth=sixth||process.argv.includes('--study5'), fourth=fifth||process.argv.includes('--study4')
 const variants=['none','old','core','text','full']
@@ -29,12 +30,18 @@ if(sixth){
   if(seventh)for(const suite of Object.keys(expected))arms[suite]=['named','compact','fastshell']
 }
 const projects=new Map()
-const study8Log=/^ptc8-([a-z0-9]+)-(audit|ledger|parcel)-(none|pre|fastshell|batchread)\.log$/
+const study8Log=ninth?/^ptc9-([a-z0-9]+)-(clearing|cohort|parcel)-(none|pre|batchread|overview)\.log$/:/^ptc8-([a-z0-9]+)-(audit|ledger|parcel)-(none|pre|fastshell|batchread)\.log$/
 if(eighth){
   delete expected.trace
   delete arms.trace
   expected.parcel=[50,72,88]
   for(const suite of Object.keys(expected))arms[suite]=['none','pre','fastshell','batchread']
+  if(ninth){
+    for(const suite of ['ledger','audit']){delete expected[suite];delete arms[suite]}
+    expected.cohort=[8,14]
+    expected.clearing=[8,13]
+    for(const suite of Object.keys(expected))arms[suite]=['none','pre','batchread','overview']
+  }
 }
 const all=[],failed=[]
 const count=(a,k)=>a.reduce((n,r)=>n+r[k],0)
@@ -44,7 +51,7 @@ for(const log of readdirSync('.')){
   const [,block,suite,variant]=tag
   const folder=read(log).split(/\s/)[0]
   if(!folder&&progress)continue
-  assert.ok(eighth?/^trial8-[a-zA-Z0-9]{6}$/.test(folder):folder.startsWith('trial3-'+suite+'-'+variant+'-')&&!folder.includes('/')&&!folder.includes('\\'))
+  assert.ok(eighth?new RegExp('^trial'+(ninth?9:8)+'-[a-zA-Z0-9]{6}$').test(folder):folder.startsWith('trial3-'+suite+'-'+variant+'-')&&!folder.includes('/')&&!folder.includes('\\'))
   const events=rows(folder+'/events.jsonl'),cs=rows(folder+'/calls.jsonl')
   const by=k=>events.filter(e=>e[1]===k)
   const u=by('usage'),v=by('verification').map(e=>e[3])
@@ -67,7 +74,7 @@ for(const log of readdirSync('.')){
     if(!projects.has(suite))projects.set(suite,tree)
     assert.equal(tree,projects.get(suite),suite+' inconsistent initial project')
     const expectedNames=variant==='none'?[]:['glob','grep','inspect_local_file','replace']
-    if(variant==='fastshell'||variant==='batchread')expectedNames.push('run')
+    if(['fastshell','batchread','overview'].includes(variant))expectedNames.push('run')
     assert.deepEqual(by('tools')[0][2].slice().sort(),expectedNames.sort())
   }else assert.equal(read(folder+'/storefront/AGENTS.md'),guideFor(variant))
   assert.equal(by('sandbox')[0][2],'mxc')
@@ -90,7 +97,12 @@ for(const log of readdirSync('.')){
     assert.equal(u.reduce((s,e)=>s+e[3][k],0),u.at(-1)[2][k],folder+' '+k)
   assert.ok(u.every(e=>e[3].inputTokens>=e[3].cachedInputTokens+e[3].cacheWriteInputTokens))
   const ok=by('tests').length===expected[suite].length&&by('tests').every(e=>e[2].some(l=>/fail 0$/.test(l)))
-  const passed=ok&&v.length===expected[suite].length&&v.every((x,i)=>x.pass===expected[suite][i]&&!x.bad.length)
+  const external=by('item/completed').filter(e=>e[2]==='mcpToolCall'&&e[3]==='bulletins'&&e[5]==='completed')
+  const libraryOK=suite!=='clearing'||['NQ-24','NQ-36'].every((id,i)=>{
+    const start=+by('stage')[i][0],end=+turns[i][0]
+    return external.some(e=>e[4]==='search'&&+e[0]>=start&&+e[0]<=end)&&external.some(e=>e[4]==='fetch'&&e[7]?.id===id&&+e[0]<=end)
+  })
+  const passed=libraryOK&&ok&&v.length===expected[suite].length&&v.every((x,i)=>x.pass===expected[suite][i]&&!x.bad.length)
   const m=cs.filter(x=>x.type==='mcp'),c=cs.filter(x=>x.type==='call'),o=cs.filter(x=>x.type==='output')
   const exec=c.filter(x=>x.name==='exec')
   assert.deepEqual(c.map(x=>x.id).sort(),o.map(x=>x.id).sort())
@@ -151,7 +163,7 @@ for(const log of readdirSync('.')){
   })
   if(seventh){
     const bash=m.filter(x=>x.tool==='run')
-    if(!['batchread','fastshell'].includes(variant))assert.equal(bash.length,0)
+    if(!['batchread','fastshell','overview'].includes(variant))assert.equal(bash.length,0)
     Object.assign(row,{bashCalls:bash.length,bashText:bash.filter(x=>x.readable).length,
       bashErrors:bash.filter(x=>x.status!=='completed'||x.isError).length,
       firstWrapper:+/store\(.{0,130}exec_command/.test(exec[0]?.code??'')})
@@ -167,6 +179,15 @@ for(const log of readdirSync('.')){
     }
     assert.equal(row.turn1Requests+row.turn2Requests+row.turn3Requests,row.requests)
   }
+  if(ninth){
+    const fast=operations.filter(e=>e[3]==='fastctx')
+    const trees=fast.filter(e=>e[4]==='glob'&&e[7]?.tree)
+    const run=fast.filter(e=>e[4]==='run'&&e[7]?.readable)
+    Object.assign(row,{fastctx:fast.length,treeCalls:trees.length,firstTree:+/\btree_text\s*\(/.test(exec[0]?.code??''),
+      budgetCalls:run.filter(e=>e[7].max_tokens!=null).length,external:external.length,libraryOK})
+    if(suite==='clearing')assert.deepEqual(by('library')[0][2],['fetch','search'])
+    if(variant==='none')assert.equal(fast.length,0)
+  }
   all.push(row)
   console.log(block,suite,variant,passed?'ok':'FAIL',row.checks,row.usd,row.requests,row.displays,row.patterns,row.runExec,row.scriptErrors)
 }
@@ -180,7 +201,7 @@ for(const suite of Object.keys(expected)){
   }
 }
 const csv=rows=>[Object.keys(rows[0]),...rows.map(r=>Object.values(r))].map(r=>r.join(',')).join('\n')+'\n'
-const prefix=eighth?'ptc8-':seventh?'ptc7-':sixth?'ptc6-':fifth?'ptc5-':fourth?'ptc4-':'ptc3-'
+const prefix=ninth?'ptc9-':eighth?'ptc8-':seventh?'ptc7-':sixth?'ptc6-':fifth?'ptc5-':fourth?'ptc4-':'ptc3-'
 writeFileSync(prefix+'results.csv',csv(all))
 if(failed.length)writeFileSync(prefix+'incomplete.csv',csv(failed))
 const summary=[]

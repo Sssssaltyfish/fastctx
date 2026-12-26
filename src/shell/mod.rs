@@ -9,6 +9,7 @@ pub(crate) mod jobs;
 mod normalize;
 mod output;
 mod process;
+mod ptc_run;
 
 use crate::model::ToolResponse;
 use crate::paths::{canonical_existing, display_path, parse_input_path};
@@ -41,6 +42,9 @@ pub struct RunRequest {
     pub data: bool,
     /// Bash command.
     pub command: String,
+    /// PTC display only. The server adds this field to the PTC schema.
+    #[schemars(skip)]
+    pub max_tokens: Option<usize>,
     /// Absolute path. Defaults to session cwd.
     pub cwd: Option<String>,
     /// Kill process tree after 120000 ms by default. Use run_background beyond 240000 ms.
@@ -175,11 +179,19 @@ impl FastShell {
         if !(1..=MAX_BLOCKING_CALL_MS).contains(&timeout_ms) {
             return invalid_timeout(timeout_ms);
         }
-        if !request.data
-            && let Err(error) = output::validate_run_budget(timeout_ms)
-        {
-            return ToolResponse::error(error);
-        }
+        let compact = if request.data {
+            None
+        } else if crate::ptc_display::enabled() {
+            match ptc_run::Budget::new(request.max_tokens) {
+                Ok(budget) => Some(budget),
+                Err(error) => return ToolResponse::error(error),
+            }
+        } else {
+            if let Err(error) = output::validate_run_budget(timeout_ms) {
+                return ToolResponse::error(error);
+            }
+            None
+        };
         let encoding = match request
             .encoding
             .as_deref()
@@ -201,6 +213,7 @@ impl FastShell {
         foreground::run(
             foreground::ForegroundCommand {
                 data: request.data,
+                compact,
                 bash: &bash,
                 command: &request.command,
                 cwd: &cwd,

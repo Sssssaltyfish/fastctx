@@ -1,6 +1,7 @@
 //! Streaming terminal-output normalization with deterministic, bounded raw-byte storage.
 
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 
 /// Raw bytes retained per normalized line. This covers 2,000 characters even
 /// for the widest WHATWG encodings while keeping a single-line stream bounded.
@@ -89,18 +90,39 @@ pub(crate) enum NormalizedEvent {
 #[derive(Debug, Default)]
 struct LineAccumulator {
     prefix: Vec<u8>,
+    tail: VecDeque<u8>,
     total_bytes: u64,
 }
 
 impl LineAccumulator {
-    fn push(&mut self, bytes: &[u8]) {
+    fn push(&mut self, bytes: &[u8], preserve_tail: bool) {
         self.total_bytes = self.total_bytes.saturating_add(bytes.len() as u64);
+        if preserve_tail && self.total_bytes > MAX_LINE_PREFIX_BYTES as u64 {
+            // Keep the same bounded payload, splitting it between both ends only
+            // once the line overflows. Avoid shifting the tail on small reads.
+            const HALF: usize = MAX_LINE_PREFIX_BYTES / 2;
+            let head = HALF.saturating_sub(self.prefix.len()).min(bytes.len());
+            self.prefix.extend_from_slice(&bytes[..head]);
+            if self.prefix.len() > HALF {
+                self.tail = self.prefix.split_off(HALF).into();
+            }
+            let incoming = &bytes[head.max(bytes.len().saturating_sub(HALF))..];
+            self.tail
+                .drain(..(self.tail.len() + incoming.len()).saturating_sub(HALF));
+            self.tail.extend(incoming);
+            return;
+        }
         let remaining = MAX_LINE_PREFIX_BYTES.saturating_sub(self.prefix.len());
         self.prefix
             .extend_from_slice(&bytes[..bytes.len().min(remaining)]);
     }
 
-    fn finish(self, terminated: bool, stream_encoding: Option<StreamEncoding>) -> NormalizedLine {
+    fn finish(
+        mut self,
+        terminated: bool,
+        stream_encoding: Option<StreamEncoding>,
+    ) -> NormalizedLine {
+        self.prefix.extend(self.tail);
         NormalizedLine {
             raw_truncated: self.total_bytes > self.prefix.len() as u64,
             bytes: self.prefix,
@@ -273,14 +295,16 @@ impl NormalizerCore {
 pub(crate) struct StreamNormalizer {
     core: NormalizerCore,
     line: LineAccumulator,
+    preserve_tail: bool,
     stream_encoding: Option<StreamEncoding>,
 }
 
 impl StreamNormalizer {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(preserve_tail: bool) -> Self {
         Self {
             core: NormalizerCore::new(),
             line: LineAccumulator::default(),
+            preserve_tail,
             stream_encoding: None,
         }
     }
@@ -303,7 +327,7 @@ impl StreamNormalizer {
         for event in events {
             match event {
                 NormalizedEvent::Start(encoding) => self.stream_encoding = encoding,
-                NormalizedEvent::Bytes(bytes) => self.line.push(&bytes),
+                NormalizedEvent::Bytes(bytes) => self.line.push(&bytes, self.preserve_tail),
                 NormalizedEvent::LineEnd { terminated } => {
                     output.push(
                         std::mem::take(&mut self.line).finish(terminated, self.stream_encoding),
@@ -339,7 +363,7 @@ impl LogNormalizer {
 
 impl Default for StreamNormalizer {
     fn default() -> Self {
-        Self::new()
+        Self::new(false)
     }
 }
 

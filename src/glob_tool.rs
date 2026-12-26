@@ -1,5 +1,7 @@
 //! Explicit ignore policy, deterministic ordering, metadata rendering, and resumable paging.
 
+mod tree;
+
 use crate::bounded_sort::sort_cancelable;
 use crate::budget::{
     ErrorBudgetAdapter, ErrorClass, GLOB_TOKEN_BUDGET_ENV, error_budget_hint, tool_token_budget,
@@ -86,6 +88,10 @@ pub struct GlobRequest {
     #[schemars(description = crate::model_guidance::data_description("{files,nextOffset,skipped}. Paths use / even on Windows. Details return {path,bytes,modified}."))]
     #[serde(default)]
     pub data: bool,
+    /// Compact directory overview. Only exposed by the PTC router.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub tree: bool,
     #[schemars(description = crate::model_guidance::GLOB_GUIDANCE)]
     // Published as a plain string array rather than the string-or-array union the type
     // accepts. A union is the one construct no provider subset takes: Gemini rejects a
@@ -163,6 +169,9 @@ fn glob_files_with_execution_unadapted(
 ) -> ToolResponse {
     if operation.check().is_err() {
         return ToolResponse::error("Request cancelled.");
+    }
+    if request.tree {
+        return tree::overview(&request, operation, budget, budget_variable);
     }
     let root = match resolve_search_root(request.path.as_deref(), RootRequirement::Directory) {
         Ok(root) => root,

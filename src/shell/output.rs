@@ -34,8 +34,11 @@ impl CapturedOutput {
 }
 
 /// Reads and normalizes the merged process pipe through EOF without controlling process life.
-pub(crate) fn capture_foreground(mut reader: impl Read) -> std::io::Result<CapturedOutput> {
-    let mut normalizer = StreamNormalizer::new();
+pub(crate) fn capture_foreground(
+    mut reader: impl Read,
+    compact: bool,
+) -> std::io::Result<CapturedOutput> {
+    let mut normalizer = StreamNormalizer::new(compact);
     let mut output = CapturedOutput::default();
     let mut buffer = [0_u8; 16 * 1024];
     loop {
@@ -175,22 +178,15 @@ pub(crate) fn format_foreground(
     exit_code: i32,
     timeout_ms: Option<u64>,
     encoding: Option<OutputEncoding>,
+    compact: Option<super::ptc_run::Budget>,
 ) -> ToolResponse {
-    let budget = match run_token_budget() {
-        Ok(budget) => budget,
-        Err(error) => return ToolResponse::error(error),
+    let budget = match compact {
+        Some(limits) => limits.for_result(exit_code, timeout_ms),
+        None => match run_token_budget() {
+            Ok(budget) => budget,
+            Err(error) => return ToolResponse::error(error),
+        },
     };
-    format_foreground_with_budget(output, command, exit_code, timeout_ms, encoding, budget)
-}
-
-fn format_foreground_with_budget(
-    output: &CapturedOutput,
-    command: &str,
-    exit_code: i32,
-    timeout_ms: Option<u64>,
-    encoding: Option<OutputEncoding>,
-    budget: TokenBudget,
-) -> ToolResponse {
     let retained = output.retained_lines();
     let encoded = retained
         .iter()
@@ -202,17 +198,22 @@ fn format_foreground_with_budget(
             known_truncated: line.raw_truncated,
         })
         .collect::<Vec<_>>();
-    let decoded = decode_run(&encoded, encoding);
-    let lines = decoded.lines;
+    let mut decoded = decode_run(&encoded, encoding, compact.is_some());
     let total = output.total_lines();
     let dropped = output.dropped_lines();
     let trailing = join_notes(
         decoded.transcoding_note.as_deref(),
         apply_patch_hint::misuse_note(command, exit_code, timeout_ms).as_deref(),
     );
+    let counts = compact.map(|_| super::ptc_run::collapse(&mut decoded));
+    let lines = decoded.lines;
 
     if dropped == 0 {
-        let terminal = full_terminal(exit_code, timeout_ms, total, decoded.had_truncation);
+        let terminal = if total > lines.len() as u64 && timeout_ms.is_none() {
+            format!("(Partial: exited {exit_code}; {total} lines summarized.)")
+        } else {
+            full_terminal(exit_code, timeout_ms, total, decoded.had_truncation)
+        };
         let leading = run_garble_note(decoded.invalid_sequences);
         let response =
             compose_response_with_tail(leading.as_deref(), &lines, trailing.as_deref(), &terminal);
@@ -223,6 +224,7 @@ fn format_foreground_with_budget(
 
     let window = ForegroundWindow {
         lines: &lines,
+        counts: counts.as_deref(),
         invalid_per_line: &decoded.invalid_sequences_per_line,
         trailing_notes: trailing.as_deref(),
         total,
@@ -232,6 +234,13 @@ fn format_foreground_with_budget(
     };
     match largest_head_tail_that_fits(&window, budget.value) {
         Some(response) => ToolResponse::text(response),
+        None if compact.is_some() => ToolResponse::text(super::ptc_run::clip(
+            &lines,
+            total,
+            exit_code,
+            timeout_ms,
+            budget.value,
+        )),
         None => ToolResponse::error(budget_too_small_message(budget)),
     }
 }
@@ -281,6 +290,8 @@ fn window_terminal(
 
 struct ForegroundWindow<'a> {
     lines: &'a [String],
+    /// Original line count represented by each compact display row.
+    counts: Option<&'a [usize]>,
     invalid_per_line: &'a [u64],
     /// Already-joined notes that sit between the output and the terminal note.
     trailing_notes: Option<&'a str>,
@@ -304,17 +315,23 @@ fn largest_head_tail_that_fits(window: &ForegroundWindow<'_>, budget: usize) -> 
     }
 
     let head_target = budget.saturating_sub(base_tokens) / 10;
-    let first = largest_prefix_within(window.lines, head_target);
+    let first = if window.counts.is_some() && window.dropped > 0 {
+        0
+    } else {
+        largest_prefix_within(window.lines, head_target)
+    };
     let remaining = window.lines.len().saturating_sub(first);
 
     let mut low = 0;
     let mut high = remaining;
     let mut best = base;
+    let mut has_tail = false;
     while low <= high {
         let last = low + (high - low) / 2;
         let candidate = window_candidate(window, WindowBounds { first, last });
         if estimate_tokens(&candidate) <= budget {
             best = candidate;
+            has_tail = last > 0;
             low = last.saturating_add(1);
         } else if last == 0 {
             break;
@@ -322,7 +339,7 @@ fn largest_head_tail_that_fits(window: &ForegroundWindow<'_>, budget: usize) -> 
             high = last - 1;
         }
     }
-    Some(best)
+    (window.counts.is_none() || has_tail).then_some(best)
 }
 
 fn largest_prefix_within(lines: &[String], token_target: usize) -> usize {
@@ -351,11 +368,23 @@ fn window_candidate(window: &ForegroundWindow<'_>, bounds: WindowBounds) -> Stri
     let WindowBounds { first, last } = bounds;
     let mut body = Vec::with_capacity(first.saturating_add(last).saturating_add(1));
     body.extend(window.lines.iter().take(first).cloned());
+    let (head_lines, tail_lines) = match window.counts {
+        Some(counts) => (
+            counts[..first].iter().sum(),
+            counts[counts.len() - last..].iter().sum(),
+        ),
+        None => (first, last),
+    };
     let omitted = window
         .total
-        .saturating_sub(first.saturating_add(last) as u64);
+        .saturating_sub((head_lines + tail_lines) as u64);
     if omitted > 0 {
-        body.push(format!("... [{omitted} lines omitted] ..."));
+        let noun = if window.counts.is_some() {
+            plural(omitted, "line", "lines")
+        } else {
+            "lines"
+        };
+        body.push(format!("... [{omitted} {noun} omitted] ..."));
     }
     if last > 0 {
         body.extend(window.lines[window.lines.len() - last..].iter().cloned());
@@ -378,8 +407,8 @@ fn window_candidate(window: &ForegroundWindow<'_>, bounds: WindowBounds) -> Stri
     let terminal = window_terminal(
         window.exit_code,
         window.timeout_ms,
-        first,
-        last,
+        head_lines,
+        tail_lines,
         window.total,
     );
     compose_response_with_tail(leading.as_deref(), &body, window.trailing_notes, &terminal)

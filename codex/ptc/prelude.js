@@ -1,7 +1,8 @@
 // Inject before each Code Mode cell. The host substitutes the session cwd and study arm.
 (() => {
   const g = globalThis, root = /*ROOT*/"", variant = /*VARIANT*/"full"
-  const fastshell = variant === 'fastshell'
+  const overview = variant === 'overview'
+  const fastshell = overview || variant === 'fastshell'
   const enhanced = fastshell || ['rules','write','edit','jq'].includes(variant)
   const api = {}, prefix = 'mcp__fastctx__'
   for (const [name, fn] of Object.entries(g.tools))
@@ -143,10 +144,18 @@
   }))
   if (fastshell) {
     if (typeof api.run !== 'function') throw Error('Missing FastCtx run binding')
+    if (overview) g.tree_text = path => call('glob',{pattern:['**/*'],path,tree:true},true)
     const run = print => async (command, {cwd, timeoutMs, encoding, ...extra} = {}) => {
+      let max_tokens
+      if (overview && print && Object.hasOwn(extra,'maxTokens')) {
+        max_tokens = extra.maxTokens
+        delete extra.maxTokens
+        if (max_tokens !== undefined && (!Number.isSafeInteger(max_tokens) || max_tokens < 16))
+          throw Error('maxTokens must be an integer >=16')
+      }
       if (Object.keys(extra).length) throw Error('Unknown run option: ' + Object.keys(extra)[0])
       if (cwd != null && !/^(?:[a-z]:[\\/]|[\\/])/i.test(cwd)) cwd = base + cwd
-      return call('run', {command, cwd, timeout_ms:timeoutMs, encoding, login_shell:false}, print)
+      return call('run', {command, cwd, timeout_ms:timeoutMs, encoding, login_shell:false,max_tokens}, print)
     }
     g.run = run(false)
     g.run_text = run(true)

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) struct ForegroundCommand<'a> {
     pub(crate) data: bool,
+    pub(crate) compact: Option<super::ptc_run::Budget>,
     pub(crate) bash: &'a Path,
     pub(crate) command: &'a str,
     pub(crate) cwd: &'a Path,
@@ -45,6 +46,7 @@ impl Readers {
         stdout: PipeReader,
         stderr: Option<PipeReader>,
         encoding: Option<OutputEncoding>,
+        compact: bool,
     ) -> io::Result<Self> {
         // Both pipes must drain concurrently even when one fills before the other.
         match stderr {
@@ -53,7 +55,7 @@ impl Readers {
                 start_reader(move || capture_stream(stderr, encoding))?,
             )),
             None => Ok(Self::Merged(start_reader(move || {
-                capture_foreground(stdout)
+                capture_foreground(stdout, compact)
             })?)),
         }
     }
@@ -75,6 +77,7 @@ fn finish<T>(reader: Reader<T>, deadline: Instant) -> Result<T, String> {
 pub(crate) fn run(spec: ForegroundCommand<'_>, cancelled: impl Fn() -> bool) -> ToolResponse {
     let ForegroundCommand {
         data,
+        compact,
         bash,
         command,
         cwd,
@@ -105,7 +108,7 @@ pub(crate) fn run(spec: ForegroundCommand<'_>, cancelled: impl Fn() -> bool) -> 
         Err(error) => return ToolResponse::error(format!("Cannot start the command: {error}.")),
     };
     let started = Instant::now();
-    let readers = match Readers::start(process.take_output(), stderr, encoding) {
+    let readers = match Readers::start(process.take_output(), stderr, encoding, compact.is_some()) {
         Ok(readers) => readers,
         Err(error) => {
             let _ = process.terminate_tree();
@@ -172,6 +175,7 @@ pub(crate) fn run(spec: ForegroundCommand<'_>, cancelled: impl Fn() -> bool) -> 
                 code,
                 timed_out.then_some(timeout_ms),
                 encoding,
+                compact,
             )
         }),
         Readers::Split(stdout, stderr) => finish(stdout, deadline).and_then(|out| {

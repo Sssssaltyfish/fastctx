@@ -25,7 +25,7 @@ text({exitCode, output})
 * Structured reads collect transport pages internally. Single lines and individual search rows must fit the 1 MiB data envelope. A readable selection reports a cursor when it hits the configured FastCtx budget. Repeat the original call with that cursor and the same arguments. The selection is resolved again on every page, so a concurrently changing tree can shift the result.
 * In content mode, groups contains capture groups 1 through N in order, with null for an unmatched group. A line reports the first match. Use onlyMatching for each occurrence. Multiline results also carry occurrence-specific captures.
 * `replace` takes a file, a directory with an optional glob filter, or an exact list of files rooted in the working directory. Ordered rules, dry run and replacement limits use the existing backend. No callback editor is installed.
-* The four file `_text` functions use FastCtx's own readable path. The `FASTCTX_PTC=1` opt-in shortens workspace paths and omits redundant successful completion notes for inspection. Truncation, errors and skip reports remain visible. Except in `fastshell`, command helpers use the built-in `tools.exec_command` with the host's timeout and output semantics. Continue a live session with `tools.write_stdin`.
+* The four file `_text` functions use FastCtx's own readable path. The `FASTCTX_PTC=1` opt-in shortens workspace paths and omits redundant successful completion notes for inspection. Truncation, errors and skip reports remain visible. The `fastshell`, `batchread` and `overview` presets use FastCtx Bash. Other command helpers use the built-in `tools.exec_command` with the host's timeout and output semantics. Continue a live session with `tools.write_stdin`.
 
 ## Batch changes and optional jq
 
@@ -287,3 +287,55 @@ Stats requires all four arms for all three tasks. Use `--progress` for
 partial runs. The trial directory names are random and omit the variant.
 The results CSV maps each session to its directory and includes the initial
 tree ID, requests per turn and the number of multi-file read operations.
+
+### Study 9 · project overview and command output
+
+Use `guideFor("overview")` with the matching prelude. This preset adds a
+readable overview and a per-call output budget to the study 8 batch bindings.
+
+```js
+await tree_text()
+await tree_text("src")
+await run_text("node --test")
+await run_text("git diff --stat",{maxTokens:500})
+```
+
+* The tree uses at most 512 tokens. It summarizes counts and names under the
+  requested directory with project ignores, preferring instructions, readmes,
+  manifests and lockfiles. Counts with a plus sign are lower bounds. The walk
+  stops at 20,000 entries, 2,000 directories or about two seconds. Git status
+  covers this subtree, skips submodules and reports unavailable or failed Git
+  separately. Use glob for exhaustive path selection.
+* In this build the PTC readable foreground shell defaults to 256 tokens on
+  success and 1,024 on failure or timeout. A safe integer `maxTokens` of at
+  least 16 overrides the default within the configured server limit. Adjacent
+  identical lines and known same-direction Git newline warnings collapse
+  before fitting the head and tail. Structured `run` retains both original
+  streams within the existing capture limits.
+
+The comparison uses the same isolated project setup as study 8. Set
+`OLD_FASTCTX` as for study 8, `PTC_FASTCTX` to the earlier study 8 build
+(source at 6cf3c7f), and `PTC9_FASTCTX` to the current build. Keep separate
+binaries so the old control retains its original shell output policy.
+
+```powershell
+$env:FASTCTX_BASH = 'C:/Program Files/Git/bin/bash.exe'
+$env:PTC_STUDY = '9'
+$env:PTC_JOBS = '3'
+node "$bench/verify.mjs" --overview
+foreach ($arm in 'none','pre','batchread','overview') {
+  node "$bench/batch.mjs" s1 "parcel-$arm" "cohort-$arm" "clearing-$arm"
+}
+node "$bench/stats.mjs" --study9
+```
+
+All four arms see the same three-turn parcel task and two original, synthetic
+two-turn data tasks. [Cohort](bench/cohort.mjs) uses a five-table SQLite
+payments snapshot, evolving refunds, market standardization and a confidence
+interval. Hidden checks rerun the SQL on changed data. [Clearing](bench/clearing.mjs)
+combines MT940 extracts, namespaced XML and an HTML rate table. An independent
+local [stdio MCP server](bench/bulletins.mjs) exposes search and fetch on a
+fixed bulletin archive only for this task, including for `none`. No live
+search provider is required. Stats checks bulletin use alongside the artifacts
+and counts FastCtx calls separately from bulletin calls. The output directory
+holds the raw logs and CSV files outside the checkout.

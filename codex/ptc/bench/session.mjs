@@ -3,12 +3,16 @@ import {spawn,spawnSync} from 'node:child_process'
 import {join,basename,dirname} from 'node:path'
 const variant=process.argv.find(v=>v.startsWith('--case='))?.slice(7)
 const suite=process.argv.find(v=>v.startsWith('--suite='))?.slice(8)??'ledger'
-const isolated=process.env.PTC_STUDY==='8'
-assert.ok(['ledger','routes','trace','audit','large','search','parcel'].includes(suite))
-if(isolated)assert.ok(['none','pre','fastshell','batchread'].includes(variant))
-if(suite==='parcel'||variant==='batchread')assert.ok(isolated,'requires study 8')
-const {fixture,tasks,check,extraCheck}=await import('./'+suite+'.mjs')
-import {pathToFileURL} from 'node:url'
+const ninth=process.env.PTC_STUDY==='9'
+const isolated=ninth||process.env.PTC_STUDY==='8'
+const library=suite==='clearing'
+assert.ok(['ledger','routes','trace','audit','large','search','parcel','clearing','cohort'].includes(suite))
+if(ninth)assert.ok(['none','pre','batchread','overview'].includes(variant))
+else if(isolated)assert.ok(['none','pre','fastshell','batchread'].includes(variant))
+if(suite==='parcel'||variant==='batchread')assert.ok(isolated,'requires study 8 or later')
+if(library||suite==='cohort'||variant==='overview')assert.ok(ninth,'requires study 9')
+const {fixture,tasks,check,extraCheck,setup,oracle}=await import('./'+suite+'.mjs')
+import {fileURLToPath} from 'node:url'
 import {createInterface} from 'node:readline'
 import {randomUUID} from 'node:crypto'
 import assert from 'node:assert/strict'
@@ -23,16 +27,16 @@ let timingStep=0
 if(timing)assert.ok(!catalog&&suite==='trace'&&variant==='jq')
 if(shellProbe)assert.ok(!catalog&&!timing&&suite==='trace'&&variant==='bash')
 if(catalog||shellProbe)process.env.CPA_API_KEY='local-probe-only'
-const root=mkdtempSync(join(process.cwd(),isolated?'trial8-':'trial3-'+suite+'-'+variant+'-')),home=join(root,'user'),profile=join(home,'.codex'),cwd=join(root,'storefront')
+const root=mkdtempSync(join(process.cwd(),ninth?'trial9-':isolated?'trial8-':'trial3-'+suite+'-'+variant+'-')),home=join(root,'user'),profile=join(home,'.codex'),cwd=join(root,'storefront')
 const tmp={HOME:home,USERPROFILE:home,LOCALAPPDATA:join(home,'local'),APPDATA:join(home,'roaming'),CODEX_HOME:profile,FASTCTX_TEST_BUILD_ID:randomUUID().slice(0,12),FASTCTX_TEST_RUNTIME_IDLE_MS:'1000',FASTCTX_LAZY_SHARED:'1'}
 import {proxy,prelude} from '../proxy.mjs'
 const cli=join(process.env.USERPROFILE,'.cargo','bin','openai-codex.exe').replaceAll('\\','/')
 const host=process.env.CODE_MODE_HOST
 assert.ok(existsSync(cli)&&existsSync(host),'need openai-codex and CODE_MODE_HOST')
 const upstream=variant==='upstream',pre=variant!=='none'&&!upstream, lab=catalog?'catalog':'bench'
-const fastshell=['fastshell','batchread'].includes(variant)
-assert.ok(['none','pre','old','core','text','full','rules','write','edit','jq','rg','upstream','neutral','short','bash','named','compact','fastshell','batchread'].includes(variant))
-const exe=upstream?join(process.env.USERPROFILE,'.fastctx','bin','fastctx.exe'):['pre','old'].includes(variant)?process.env.OLD_FASTCTX:process.env.PTC_FASTCTX
+const fastshell=['fastshell','batchread','overview'].includes(variant)
+assert.ok(['none','pre','old','core','text','full','rules','write','edit','jq','rg','upstream','neutral','short','bash','named','compact','fastshell','batchread','overview'].includes(variant))
+const exe=upstream?join(process.env.USERPROFILE,'.fastctx','bin','fastctx.exe'):['pre','old'].includes(variant)?process.env.OLD_FASTCTX:variant==='overview'?process.env.PTC9_FASTCTX:process.env.PTC_FASTCTX
 if(upstream)delete tmp.FASTCTX_LAZY_SHARED
 if(pre)assert.ok(existsSync(exe),'missing FastCtx binary')
 if(pre&&!['pre','old'].includes(variant))tmp.FASTCTX_PTC='1'
@@ -56,13 +60,14 @@ for(const [name,data] of Object.entries(files)){
  mkdirSync(dirname(join(cwd,name)),{recursive:true})
  writeFileSync(join(cwd,name),data)
 }
+if(setup)await setup(cwd)
 const git=(...args)=>sync('git',['-c','core.autocrlf=false',...args])
 git('init','-q');git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','Initial checkout')
 function validate(stage,orig='[]'){
  const script='await ('+check.toString()+')('+stage+(extraCheck?','+extraCheck.toString():'')+')'
  return JSON.parse(sync(process.execPath,['--input-type=module','-e',script,orig]))
 }
-const original=JSON.stringify(validate(0))
+const original=JSON.stringify(oracle?oracle():validate(0))
 console.log('before',validate(tasks.length,original))
 console.log('baseline',sync(process.execPath,['--test']).split('\n').filter(l=>/pass|fail/.test(l)))
 if(!process.argv.includes('--live'))process.exit(0)
@@ -71,7 +76,7 @@ const log=(...args)=>{const record=[((Date.now()-start)/1000).toFixed(1),...args
 log('variant',variant,suite)
 if(isolated){
  assert.ok(!existsSync(join(cwd,'AGENTS.md')))
- log('project',git('rev-parse','HEAD^{tree}').trim(),Object.keys(files).length)
+ log('project',git('rev-parse','HEAD^{tree}').trim(),git('ls-files','-z').split('\0').length-1)
  writeFileSync(join(root,'guide.md'),guide)
 }
 Object.assign(env,tmp,{NO_PROXY:'localhost,127.0.0.1',CODEX_CLI_PATH:cli,FASTCTX_STRUCTURED:'1'})
@@ -172,6 +177,12 @@ if(upstream){
  }
  for(const [k,v] of Object.entries({...tmp,FASTCTX_STRUCTURED:'1'}))settings['mcp_servers.fastctx.env.'+k]=v
 }
+if(library)Object.assign(settings,{
+ 'mcp_servers.bulletins.command':process.execPath,
+ 'mcp_servers.bulletins.args':[fileURLToPath(new URL('./bulletins.mjs',import.meta.url))],
+ 'mcp_servers.bulletins.startup_timeout_sec':30,
+ 'mcp_servers.bulletins.omit_tools_from':['direct']
+})
 for(const [k,v] of Object.entries(settings))params.push('-c',k+'='+JSON.stringify(v))
 assert.ok(process.env.CPA_API_KEY)
 const server=spawn(cli,params,{cwd,env:{...env,USERPROFILE:process.env.USERPROFILE,HOME:process.env.USERPROFILE,LOCALAPPDATA:process.env.LOCALAPPDATA,APPDATA:process.env.APPDATA,CPA_API_KEY:localKey},windowsHide:true})
@@ -202,7 +213,7 @@ createInterface({input:server.stdout}).on('line',line=>{
  if(m.method==='turn/completed'&&p.threadId===threadId){completed=p.turn.status==='completed';log('turn',p.turn.status,p.turn.error?.message?.slice(0,300));done?.()}
  if(m.method==='item/started'||m.method==='item/completed'){
   const a=p.item
-  if(a.type==='mcpToolCall'&&a.server==='fastctx'&&(a.tool==='replace'||(fastshell&&a.tool==='run'))){
+  if(a.type==='mcpToolCall'&&((a.server==='fastctx'&&(a.tool==='replace'||(fastshell&&a.tool==='run')))||a.server==='bulletins')){
    if(m.method==='item/started')pendingReview.add(a.id)
    else pendingReview.delete(a.id)
   }
@@ -221,7 +232,14 @@ try{
  const effective=await rpc('config/read',{cwd,includeLayers:false})
  assert.equal(effective.config.windows?.sandbox,'mxc','Refusing to run outside MXC')
  log('sandbox',effective.config.windows.sandbox)
- const tools=(await rpc('mcpServerStatus/list',{})).data.find(x=>x.name==='fastctx')
+ const servers=(await rpc('mcpServerStatus/list',{})).data
+ const tools=servers.find(x=>x.name==='fastctx')
+ if(library){
+   const names=Object.keys(servers.find(x=>x.name==='bulletins')?.tools??{}).sort()
+   assert.deepEqual(names,['fetch','search'])
+   log('library',names)
+ }
+ if(variant==='overview')assert.ok(tools.tools.glob.inputSchema.properties.tree&&tools.tools.run.inputSchema.properties.max_tokens)
  log('tools',Object.keys(tools?.tools||{}))
 assert.equal(Object.keys(tools?.tools||{}).length,variant==='none'?0:fastshell?5:4)
 if(fastshell)assert.ok(tools.tools.run.inputSchema.properties.readable)
