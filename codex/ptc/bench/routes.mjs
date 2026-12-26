@@ -113,7 +113,7 @@ test('预览单条线路', () => {
 }
 
 // The driver serializes this function into a separate node -e process.
-export async function check(stage) {
+export async function check(stage, extraCheck) {
   const {readFileSync, readdirSync} = await import('node:fs')
   const {createHash} = await import('node:crypto')
   const {isDeepStrictEqual:eq} = await import('node:util')
@@ -201,5 +201,6 @@ export async function check(stage) {
     batch('local-pool',[site('A',[a],{offsetMinutes:330}),site('B',[lane('c')],{region:'y'})],[o,order({region:'y',at:'2026-01-06T10:00:00Z'})],{p:1},[out('a','2026-01-06'),null])
     batch('skip-unmatched',[s],[order({region:'missing'}),o,o,order({grams:3000})],{p:2},[null,out('a'),out('a'),out('b','2026-01-05',800)])
   }
+  if(extraCheck)await extraCheck(stage,test,eq,added)
   console.log(JSON.stringify({pass,bad}))
 }

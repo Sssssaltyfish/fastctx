@@ -4,6 +4,7 @@ import {Duplex} from 'node:stream'
 import {once} from 'node:events'
 import {readFileSync} from 'node:fs'
 export function prelude(cwd, variant='full') {
+  if(variant==='batchread')return prelude(cwd,'fastshell')
   if(['neutral','short','named','compact'].includes(variant))return prelude(cwd,'jq')
   if(variant==='bash')return prelude(cwd,'jq')+'\n;'+readFileSync(new URL('./bash.js',import.meta.url),'utf8')
   if(variant==='rg')return prelude(cwd,'jq')+'\n;globalThis.rg=globalThis.grep; globalThis.rg_text=globalThis.grep_text; delete globalThis.grep; delete globalThis.grep_text;\n'

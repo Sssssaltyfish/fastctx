@@ -3,8 +3,11 @@ import {spawn,spawnSync} from 'node:child_process'
 import {join,basename,dirname} from 'node:path'
 const variant=process.argv.find(v=>v.startsWith('--case='))?.slice(7)
 const suite=process.argv.find(v=>v.startsWith('--suite='))?.slice(8)??'ledger'
-assert.ok(['ledger','routes','trace','audit','large','search'].includes(suite))
-const {fixture,tasks,check}=await import('./'+suite+'.mjs')
+const isolated=process.env.PTC_STUDY==='8'
+assert.ok(['ledger','routes','trace','audit','large','search','parcel'].includes(suite))
+if(isolated)assert.ok(['none','pre','fastshell','batchread'].includes(variant))
+if(suite==='parcel'||variant==='batchread')assert.ok(isolated,'requires study 8')
+const {fixture,tasks,check,extraCheck}=await import('./'+suite+'.mjs')
 import {pathToFileURL} from 'node:url'
 import {createInterface} from 'node:readline'
 import {randomUUID} from 'node:crypto'
@@ -20,15 +23,15 @@ let timingStep=0
 if(timing)assert.ok(!catalog&&suite==='trace'&&variant==='jq')
 if(shellProbe)assert.ok(!catalog&&!timing&&suite==='trace'&&variant==='bash')
 if(catalog||shellProbe)process.env.CPA_API_KEY='local-probe-only'
-const root=mkdtempSync(join(process.cwd(),'trial3-'+suite+'-'+variant+'-')),home=join(root,'user'),profile=join(home,'.codex'),cwd=join(root,'storefront')
+const root=mkdtempSync(join(process.cwd(),isolated?'trial8-':'trial3-'+suite+'-'+variant+'-')),home=join(root,'user'),profile=join(home,'.codex'),cwd=join(root,'storefront')
 const tmp={HOME:home,USERPROFILE:home,LOCALAPPDATA:join(home,'local'),APPDATA:join(home,'roaming'),CODEX_HOME:profile,FASTCTX_TEST_BUILD_ID:randomUUID().slice(0,12),FASTCTX_TEST_RUNTIME_IDLE_MS:'1000',FASTCTX_LAZY_SHARED:'1'}
 import {proxy,prelude} from '../proxy.mjs'
 const cli=join(process.env.USERPROFILE,'.cargo','bin','openai-codex.exe').replaceAll('\\','/')
 const host=process.env.CODE_MODE_HOST
 assert.ok(existsSync(cli)&&existsSync(host),'need openai-codex and CODE_MODE_HOST')
 const upstream=variant==='upstream',pre=variant!=='none'&&!upstream, lab=catalog?'catalog':'bench'
-const fastshell=variant==='fastshell'
-assert.ok(['none','pre','old','core','text','full','rules','write','edit','jq','rg','upstream','neutral','short','bash','named','compact','fastshell'].includes(variant))
+const fastshell=['fastshell','batchread'].includes(variant)
+assert.ok(['none','pre','old','core','text','full','rules','write','edit','jq','rg','upstream','neutral','short','bash','named','compact','fastshell','batchread'].includes(variant))
 const exe=upstream?join(process.env.USERPROFILE,'.fastctx','bin','fastctx.exe'):['pre','old'].includes(variant)?process.env.OLD_FASTCTX:process.env.PTC_FASTCTX
 if(upstream)delete tmp.FASTCTX_LAZY_SHARED
 if(pre)assert.ok(existsSync(exe),'missing FastCtx binary')
@@ -47,14 +50,18 @@ function sync(command,args,overrides={}){
  return p.stdout
 }
 const guide=guideFor(variant)
-const files=fixture(guide)
+const files=fixture(isolated?'':guide)
+if(isolated)delete files['AGENTS.md']
 for(const [name,data] of Object.entries(files)){
  mkdirSync(dirname(join(cwd,name)),{recursive:true})
  writeFileSync(join(cwd,name),data)
 }
 const git=(...args)=>sync('git',['-c','core.autocrlf=false',...args])
 git('init','-q');git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','Initial checkout')
-function validate(stage,orig='[]'){return JSON.parse(sync(process.execPath,['--input-type=module','-e','await ('+check.toString()+')('+stage+')',orig]))}
+function validate(stage,orig='[]'){
+ const script='await ('+check.toString()+')('+stage+(extraCheck?','+extraCheck.toString():'')+')'
+ return JSON.parse(sync(process.execPath,['--input-type=module','-e',script,orig]))
+}
 const original=JSON.stringify(validate(0))
 console.log('before',validate(tasks.length,original))
 console.log('baseline',sync(process.execPath,['--test']).split('\n').filter(l=>/pass|fail/.test(l)))
@@ -62,6 +69,11 @@ if(!process.argv.includes('--live'))process.exit(0)
 const start=Date.now()
 const log=(...args)=>{const record=[((Date.now()-start)/1000).toFixed(1),...args];appendFileSync(join(root,'events.jsonl'),JSON.stringify(record)+'\n');if(args[0]!=='item/started')console.log(JSON.stringify(record).slice(0,240))}
 log('variant',variant,suite)
+if(isolated){
+ assert.ok(!existsSync(join(cwd,'AGENTS.md')))
+ log('project',git('rev-parse','HEAD^{tree}').trim(),Object.keys(files).length)
+ writeFileSync(join(root,'guide.md'),guide)
+}
 Object.assign(env,tmp,{NO_PROXY:'localhost,127.0.0.1',CODEX_CLI_PATH:cli,FASTCTX_STRUCTURED:'1'})
 if(upstream){
   delete env.FASTCTX_STRUCTURED
@@ -93,7 +105,7 @@ assert.ok(process.env.CPA_API_KEY)
     log('auxiliary',body.model)
     return forward(body,endpoint,process.env.CPA_API_KEY,res,(k,v)=>log('aux-'+k,v))
   }
-  const audit=strip(body,variant)
+  const audit=strip(body,variant,isolated)
   log('wire',audit)
   if(timing||shellProbe){
     const code=shellProbe?[
@@ -123,7 +135,7 @@ assert.ok(process.env.CPA_API_KEY)
   const all=JSON.stringify(body),tools=JSON.stringify(body.tools??[])
   console.log('catalog-context',all.match(/.{0,75}mcp__fastctx.{0,150}/)?.[0],all.match(/.{0,45}inspect_local_file.{0,85}/)?.[0])
   summary={variant,toolsBytes:Buffer.byteLength(tools),names:[...new Set(all.match(/mcp__fastctx__\w+/g)??[])],schemaInTools:/mcp__fastctx|inspect_local_file|FASTCTX_STRUCTURED|nextOffset/.test(tools),guide:all.includes('await glob(pattern'),totalNames:(all.match(/mcp__fastctx/g)??[]).length,locations:Object.keys(body).filter(k=>/mcp__fastctx|inspect_local_file/.test(JSON.stringify(body[k])))}
-  summary.guide=all.includes('declare function glob')===pre
+  summary.guide=variant==='pre'?all.includes('await glob(pattern'):all.includes('declare function glob')===pre
   summary.legacy=(all.match(/mcp__fastctx|inspect_local_file|Local-file tools: inspect|FastCtx catalog|mcp_servers\.fastctx|FASTCTX_STRUCTURED/gi)??[])
   summary.context=all.match(/.{0,30}Local-file tools: inspect.{0,90}/)?.[0]
   log('catalog',summary)
@@ -217,17 +229,23 @@ if(tools)assert.equal(!!tools.tools.grep.inputSchema.properties.readable,!upstre
 const account=await rpc('account/read',{refreshToken:false})
 log('auth',account.account?.type)
 log('loginRequired',account.requiresOpenaiAuth)
- const t=await rpc('thread/start',{cwd,model:'openai/gpt-6.3-astra',modelProvider:'cpa',approvalPolicy:'on-request',approvalsReviewer:'auto_review',sandbox:'workspace-write',ephemeral:true,experimentalRawEvents:true})
+ const t=await rpc('thread/start',{cwd,...(isolated&&guide?{developerInstructions:guide}:{}),model:'openai/gpt-6.3-astra',modelProvider:'cpa',approvalPolicy:'on-request',approvalsReviewer:'auto_review',sandbox:'workspace-write',ephemeral:true,experimentalRawEvents:true})
  log('provider',t.modelProvider);assert.equal(t.modelProvider,'cpa');assert.equal(t.sandbox.type,'workspaceWrite')
  threadId=t.thread.id
  log('ready',t.model,t.sandbox?.type,t.approvalPolicy,t.approvalsReviewer,t.instructionSources)
- if(pre||upstream)assert.ok(t.instructionSources.some(s=>s.toLowerCase().includes(basename(root).toLowerCase())),'missing repository instructions')
+ if(isolated)assert.deepEqual(t.instructionSources??[],[],'unexpected inherited instructions')
+ else if(pre||upstream)assert.ok(t.instructionSources.some(s=>s.toLowerCase().includes(basename(root).toLowerCase())),'missing repository instructions')
  if(process.argv.includes('--setup')){local.close();server.stdin.end();setTimeout(()=>server.kill(),3500).unref();await new Promise(r=>server.on('exit',r));process.exit(0)}
 for(const [i,task] of tasks.entries()){completed=false;turnId=undefined;log('stage',i+1)
  const ended=new Promise(r=>done=r)
   await rpc('turn/start',{threadId:t.thread.id,input:[{type:'text',text:shellProbe?'Check the shell version and exit status.':timing?'Time independent read-only commands and search.':task}],effort:'medium'})
  await ended
- if(catalog){assert.ok(summary);assert.ok(summary.guide);assert.deepEqual(summary.legacy,[]);break}
+  if(catalog){
+    assert.ok(summary);assert.ok(summary.guide)
+    if(variant==='pre')assert.ok(summary.legacy.length&&summary.names.length===0)
+    else assert.deepEqual(summary.legacy,[])
+    break
+  }
  if(!completed){process.exitCode=1;break}
   if(timing){assert.equal(timingStep,7);break}
   if(shellProbe){assert.equal(timingStep,5);break}

@@ -1,6 +1,8 @@
 import {readFileSync} from 'node:fs'
 import https from 'node:https'
 export function guideFor(variant){
+  if(variant==='batchread')return guideFor('fastshell').replace('// Paths, globs or hits. Lines start at 1. Limit per file.',
+    '// Batch paths,globs or hits in one call. read auto-pages. 1-based lines. Limit per file.')
   if(['compact','fastshell'].includes(variant)){
     const shell=variant==='fastshell'
       ? '// Git Bash, noninteractive.\ndeclare function run(command:string,o?:{cwd?:string,timeoutMs?:number,encoding?:string}):Promise<{stdout:string,stderr:string,exitCode:number,timedOut:boolean,truncated:boolean}>'
@@ -32,7 +34,16 @@ export function guideFor(variant){
     .replace(/type Replace = [\s\S]*?(?=declare function replace\()/,()=>additions[0].trim()+'\n')+
     (extra.trim()?'\n\n```ts\n'+extra.trim()+'\n```':'')+'\n'
 }
-export function strip(body,variant){
+export function strip(body,variant,isolated=false){
+  if(isolated){
+    const guide=guideFor(variant).trim()
+    const blocks=body.input.flatMap(item=>(Array.isArray(item.content)?item.content:[]).map(b=>({role:item.role,text:b.text??''})))
+    if(guide){
+      const found=blocks.filter(b=>b.text.includes(guide))
+      if(found.length!==1||found[0].role!=='developer'||found[0].text.split(guide).length!==2)
+        throw Error('Expected one exact developer declaration, got '+found.map(b=>b.role))
+    }else if(blocks.some(b=>/## (Code Mode globals|FastCtx)\b/.test(b.text)))throw Error('Unexpected baseline guide')
+  }
   if(variant==='pre'){
     const header=JSON.stringify(body.input.filter(x=>['developer','system','user'].includes(x.role)))
     if(!header.includes('await glob(pattern')||header.includes('declare function glob(')||!header.includes('mcp__fastctx: Local-file tools: inspect'))throw Error('Unexpected initial prelude visibility')
@@ -51,7 +62,7 @@ export function strip(body,variant){
     if(item.role!=='developer'&&item.role!=='system')continue
     for(const block of item.content??[]){
       if(typeof block.text!=='string')continue
-      const line=variant==='fastshell'
+      const line=['fastshell','batchread'].includes(variant)
         ? /^- mcp__fastctx: Local-file tools: inspect \(max 32 text ranges\), search, replace\. Bash and background jobs\.\r?\n/gm
         : /^- mcp__fastctx: Local-file tools: inspect \(max 32 text ranges\), search, replace\.\r?\n/gm
       block.text=block.text.replace(line,()=>{removed++;return ''})
@@ -62,10 +73,10 @@ export function strip(body,variant){
   if(old)throw Error('Unexpected legacy surface '+old.length)
   if(removed!==expected)throw Error('Deferred lines removed '+removed)
   const header=JSON.stringify(body.input.filter(x=>['developer','system','user'].includes(x.role)))
-  const compact=['compact','fastshell'].includes(variant)
+  const compact=['compact','fastshell','batchread'].includes(variant)
   if(compact&&(!header.includes('glob_text,grep_text,read_text,replace_text,run_text take the same arguments')||
      !header.includes('read_text also accepts cursor?')||!header.includes('declare function run(')||
-     !header.includes(variant==='fastshell'?'// Git Bash, noninteractive.':'// PowerShell. Live sessionId')||
+     !header.includes(variant==='compact'?'// PowerShell. Live sessionId':'// Git Bash, noninteractive.')||
      /declare function \w+_text\(|Bash and background jobs\./.test(header)))throw Error('Incorrect compact declaration')
   const visible=name=>compact&&name.endsWith('_text')?header.includes(name):header.includes('declare function '+name+'(')
   const study6=compact||['neutral','short','bash','named'].includes(variant)
@@ -110,7 +121,7 @@ export function forward(body,url,key,res,log,attempt=0){
         return
       }
     }
-    if(r.statusCode===200&&['4','5','6','7'].includes(process.env.PTC_STUDY))watchUsage(r,log)
+    if(r.statusCode===200&&['4','5','6','7','8'].includes(process.env.PTC_STUDY))watchUsage(r,log)
     res.writeHead(r.statusCode,{'Content-Type':r.headers['content-type']??'text/event-stream'})
     r.on('error',()=>res.destroy())
     r.pipe(res)

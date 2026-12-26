@@ -252,3 +252,38 @@ node "$bench/batch.mjs" a1 trace-fastshell trace-compact trace-named
 node "$bench/batch.mjs" a1 ledger-compact ledger-named ledger-fastshell audit-named audit-fastshell audit-compact
 node "$bench/stats.mjs" --study7
 ```
+
+### Study 8 · isolated projects and longer tasks
+
+Study 8 supplies the guide through the isolated thread's developer instructions.
+The task directory only contains project files and Git metadata. The runner
+stores logs, a copy of the guide, the CLI profile and hidden checks outside
+the checkout. It checks the actual developer message before forwarding a
+request and compares the initial Git tree IDs for every arm of each task.
+The earlier studies retain their original repository instructions for replay.
+
+Include both controls in every new comparison. `none` has no FastCtx server,
+guide or injected globals. `pre` uses the original four bindings, historical
+guide, deferred header and `OLD_FASTCTX` binary. Both use the same native
+Code Mode host as the other arms. `fastshell` is the study 7 configuration.
+`batchread` only changes the read description. One JS call can select a batch
+of files. The structured helper fetches additional pages as needed.
+
+The audit fixture is a one-turn aggregation. Ledger has two turns. Parcel
+extends the two routes tasks with a third request for effective-dated pricing
+across quoting, preview and dispatch. Each turn retains the previous changes
+and its checks include earlier behavior. Run from the experiment output
+directory with the same binary and provider settings as studies 5 and 7.
+
+```powershell
+$env:PTC_STUDY = '8'
+$env:PTC_JOBS = '3'
+node "$bench/batch.mjs" d1 ledger-none ledger-pre ledger-batchread ledger-fastshell audit-pre audit-none audit-fastshell audit-batchread
+node "$bench/batch.mjs" d1 parcel-fastshell parcel-batchread parcel-none parcel-pre
+node "$bench/stats.mjs" --study8
+```
+
+Stats requires all four arms for all three tasks. Use `--progress` for
+partial runs. The trial directory names are random and omit the variant.
+The results CSV maps each session to its directory and includes the initial
+tree ID, requests per turn and the number of multi-file read operations.
