@@ -5,9 +5,11 @@ import assert from 'node:assert/strict'
 
 const [label,...jobs]=process.argv.slice(2)
 assert.match(label,/^[a-z0-9-]+$/)
-assert.ok(jobs.length && jobs.every(j=>/^(ledger|routes|trace|audit|large|search|parcel|clearing|cohort)-(none|pre|old|core|text|full|rules|write|edit|jq|rg|upstream|neutral|short|bash|named|compact|fastshell|batchread|overview|run|shell|io|complete)$/.test(j)))
+const pro=process.env.PTC_STUDY==='11'
+const allowed=pro?/^(cache|singleton|criteria)-(none|pre|lean|tree|search|deferred|complete)$/:/^(ledger|routes|trace|audit|large|search|parcel|clearing|cohort)-(none|pre|old|core|text|full|rules|write|edit|jq|rg|upstream|neutral|short|bash|named|compact|fastshell|batchread|overview|run|shell|io|complete)$/
+assert.ok(jobs.length && jobs.every(j=>allowed.test(j)))
 const path=fileURLToPath(new URL('session.mjs',import.meta.url))
-const file=job=>'ptc'+(['4','5','6','7','8','9','10'].includes(process.env.PTC_STUDY)?process.env.PTC_STUDY:'3')+'-'+label+'-'+job+'.log'
+const file=job=>'ptc'+(['4','5','6','7','8','9','10','11'].includes(process.env.PTC_STUDY)?process.env.PTC_STUDY:'3')+'-'+label+'-'+job+'.log'
 async function run(job){
   const [suite,variant]=job.split('-')
   const fd=openSync(file(job),'wx')

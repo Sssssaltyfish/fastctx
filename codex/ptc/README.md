@@ -401,3 +401,79 @@ The USD column applies the earlier per-million rates to main-thread usage
 for comparison. Auxiliary usage and billed totals are unavailable through
 this path. Requests count usage updates. Source-level wrapper and inline
 Node counts are heuristics, while shell and MCP counts use completion events.
+
+### Study 11 · short I/O declarations and deferred tools
+
+The study 10 CLI, login, sandbox and backend setup also apply here. Each job gets
+an independent checkout and one user turn. Native tools are available in every arm.
+
+| Arm | Globals and discovery |
+| --- | --- |
+| none, pre, complete | Unchanged study 10 controls |
+| lean | Short declarations for run, run_text, read, read_text, write |
+| tree | lean plus tree_text |
+| search | tree plus grep, grep_text and reading hits |
+| deferred | lean plus one discovery hint. ALL_TOOLS lists the eight remaining helpers under tools |
+
+The three [SWE-bench Pro public](https://huggingface.co/datasets/ScaleAI/SWE-bench_Pro)
+instances are from Navidrome. Search for the following instance suffixes in the
+default test split. The fixture pins hashes of the prompt fields and both patches,
+and fetches the source archive for the corresponding base commit.
+
+| Job | Instance suffix | Hidden suite |
+| --- | --- | --- |
+| cache | 29bc17acd71596ae92131aca728716baf5af9906 | utils/cache TestCache |
+| singleton | d613b1930688422122796b43acb3caf2538c8fd1 | utils/singleton TestSingleton |
+| criteria | dfa453cc4ab772928686838dc73d0130740f054e | model/criteria TestCriteria |
+
+The prompt concatenates the verbatim problem statement, requirements and
+interface with section headings. The runner replays production changes in a
+fresh checkout, omits candidate Go tests, applies the dataset test patch and
+runs the named suite on Windows. All three pass_to_pass lists are empty.
+The controls run the same tests against the original and reference changes.
+Inspect failing controls for the expected missing symbols. This local check
+covers only those packages. Inspect downstream migrations separately.
+
+Use Go 1.26, Git for Windows, tar.exe, curl.exe and rg on PATH. Set absolute
+paths for $repo and the study 10 variables above. Run in a fresh output folder.
+
+```powershell
+$bench = "$repo/codex/ptc/bench"
+$env:PTC_STUDY = '11'
+$env:PTC_JOBS = '3'
+$env:GOFLAGS = '-p=6'
+$env:GOMODCACHE = [IO.Path]::GetFullPath('go11/modules')
+$env:GOCACHE = [IO.Path]::GetFullPath('go11/build')
+cargo build --manifest-path "$repo/Cargo.toml" --locked --no-default-features --example ptc_counter
+$env:PTC_COUNTER = "$repo/target/debug/examples/ptc_counter.exe"
+node "$bench/verify11.mjs"
+node "$bench/pro11.mjs" singleton cache criteria
+node "$bench/replay11.mjs"
+$arms = 'none','lean','tree','pre','search','deferred','complete'
+$jobs = foreach ($i in 0..6) {
+  "singleton-$($arms[$i])"
+  "cache-$($arms[($i+2)%7])"
+  "criteria-$($arms[($i+4)%7])"
+}
+node "$bench/batch.mjs" s1 @jobs
+node "$bench/stats11.mjs" --suites=singleton,cache,criteria
+```
+
+Use the same retry labels as study 10. The progress flag checks finished
+trials without publishing a partial aggregate. Keep instance downloads,
+checkouts, credentials, model logs and result tables out of the source tree.
+Every candidate starts without the test patch. Only the grading step reads
+candidate edits back into a clean copy. The fixed replay compares identical
+search hits and counts source and display tokens separately.
+
+The counter checks o200k_base counts against two independent implementations.
+Each generated call is tokenized separately before prelude injection. jsTokens
+covers exec cells. toolSourceTokens includes arguments to other recorded calls.
+These are diagnostic subsets of generated text. Never add them to usage.
+editCellTokens uses a source heuristic and includes the entire mixed cell.
+cacheDenied tracks visible Go build cache access errors in captured outputs.
+callerSites and migrated track old and new call patterns in reference caller
+files. They measure implementation scope separately from hidden test results.
+The native sandbox can restrict writes to the external Go cache, and the MCP
+process can use a separate Go environment. Keep these retries in the totals.
+The rates from study 10 serve only to normalize usage for comparison.

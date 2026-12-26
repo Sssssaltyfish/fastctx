@@ -1,7 +1,8 @@
 // Inject before each Code Mode cell. The host substitutes the session cwd and study arm.
 (() => {
   const g = globalThis, root = /*ROOT*/"", variant = /*VARIANT*/"full"
-  const study10 = ['run','shell','io','complete'].includes(variant)
+  const study11 = ['lean','tree','search','deferred'].includes(variant)
+  const study10 = study11 || ['run','shell','io','complete'].includes(variant)
   const shellOnly = variant === 'run' || variant === 'shell'
   const overview = study10 || variant === 'overview'
   const fastshell = overview || variant === 'fastshell'
@@ -13,6 +14,21 @@
     throw Error('Incomplete file tool bindings')
   g.tools = Object.fromEntries(Object.entries(g.tools).filter(([name]) => !name.startsWith(prefix)))
   g.ALL_TOOLS = g.ALL_TOOLS.filter(t => !t.name.startsWith(prefix))
+  const deferred = variant === 'deferred'
+  const extras = deferred ? g.tools : g
+  if (deferred) {
+    const descriptions = {
+      tree_text:'(path?,{maxTokens}?) prints file counts, AGENTS.md locations and Git status.',
+      glob:'(pattern?:string|string[],{path,offset,limit}?) -> string[] of files. * here, **/* recursive (default), ! excludes.',
+      grep:'(pattern:string,{path,glob,offset,limit,multiline,context,mode}?) Rust regex -> {path,line,text,groups?}[] for read(hits,{before,after}). mode "files" -> string[], "summary" -> {count,files}.',
+      replace:'(files:string|string[],pattern,replacement,{glob,literal,dryRun,expect}?) or (files,[{pattern,replacement,glob?,literal?}],options?) -> {count,fileCount,failed,editCounts?}. Whole-file Rust regex, (?m) anchors, $1 captures. expect=exact total.',
+      jq:'(filter:string,files:string|string[],{slurp}?) -> any[] from JSON paths or globs.'
+    }
+    for (const name of ['glob','grep','replace'])
+      descriptions[name+'_text'] = 'Like tools.'+name+' with optional maxTokens, prints instead of returning data. '+descriptions[name].split(' -> ')[0]
+    for (const [name, description] of Object.entries(descriptions))
+      g.ALL_TOOLS.push({name, description:'Async '+description})
+  }
 
   const base = root.replaceAll('\\', '/').replace(/\/+$/, '') + '/'
   const relative = path => root && path.startsWith(base) ? path.slice(base.length) : path
@@ -120,10 +136,12 @@
     return {...result, files: result.files.map(local), failures: result.failures.map(local)}
   }
 
-  for (const [name, bind] of Object.entries({glob, grep, read, replace})) {
-    if (shellOnly || (variant === 'io' && name !== 'read')) continue
-    g[name] = bind(false)
-    if (variant !== 'core') g[name + '_text'] = bind(true)
+  const bindings = shellOnly ? {} : ['io','lean','tree'].includes(variant) ? {read}
+    : variant === 'search' ? {grep, read} : {glob, grep, read, replace}
+  for (const [name, bind] of Object.entries(bindings)) {
+    const target = name === 'read' ? g : extras
+    target[name] = bind(false)
+    if (variant !== 'core') target[name + '_text'] = bind(true)
   }
   function report(r) {
     const out = {count:r.count, fileCount:r.fileCount, failed:r.failed}
@@ -155,8 +173,8 @@
   }))
   if (fastshell) {
     if (typeof api.run !== 'function') throw Error('Missing FastCtx run binding')
-    if (variant === 'overview' || variant === 'complete')
-      g.tree_text = (path,{maxTokens}={}) => call('glob',{pattern:['**/*'],path,tree:true,...budget(true,maxTokens)},true)
+    if (['overview','complete','tree','search','deferred'].includes(variant))
+      extras.tree_text = (path,{maxTokens}={}) => call('glob',{pattern:['**/*'],path,tree:true,...budget(true,maxTokens)},true)
     const run = print => async (command, {cwd, timeoutMs, encoding, ...extra} = {}) => {
       let max_tokens
       if (overview && print && Object.hasOwn(extra,'maxTokens')) {

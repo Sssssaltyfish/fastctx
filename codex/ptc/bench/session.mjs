@@ -3,18 +3,20 @@ import {spawn,spawnSync} from 'node:child_process'
 import {join,basename,dirname} from 'node:path'
 const variant=process.argv.find(v=>v.startsWith('--case='))?.slice(7)
 const suite=process.argv.find(v=>v.startsWith('--suite='))?.slice(8)??'ledger'
-const tenth=process.env.PTC_STUDY==='10'
+const eleventh=process.env.PTC_STUDY==='11'
+const tenth=eleventh||process.env.PTC_STUDY==='10'
 const ordinary=tenth
 const ninth=tenth||process.env.PTC_STUDY==='9'
 const isolated=ninth||process.env.PTC_STUDY==='8'
 const library=suite==='clearing'
-assert.ok(['ledger','routes','trace','audit','large','search','parcel','clearing','cohort'].includes(suite))
-if(tenth)assert.ok(['none','pre','run','shell','io','complete'].includes(variant)&&['clearing','cohort','parcel'].includes(suite))
+assert.ok((eleventh?['cache','singleton','criteria']:['ledger','routes','trace','audit','large','search','parcel','clearing','cohort']).includes(suite))
+if(eleventh)assert.ok(['none','pre','lean','tree','search','deferred','complete'].includes(variant))
+else if(tenth)assert.ok(['none','pre','run','shell','io','complete'].includes(variant)&&['clearing','cohort','parcel'].includes(suite))
 else if(ninth)assert.ok(['none','pre','batchread','overview'].includes(variant))
 else if(isolated)assert.ok(['none','pre','fastshell','batchread'].includes(variant))
 if(suite==='parcel'||variant==='batchread')assert.ok(isolated,'requires study 8 or later')
 if(library||suite==='cohort'||variant==='overview')assert.ok(ninth,'requires study 9')
-const {fixture,tasks,check,extraCheck,setup,oracle}=await import('./'+suite+'.mjs')
+const {fixture,tasks,check,extraCheck,setup,oracle}=eleventh?(await import('./pro11.mjs')).instance(suite):await import('./'+suite+'.mjs')
 import {fileURLToPath} from 'node:url'
 import {createInterface} from 'node:readline'
 import {randomUUID} from 'node:crypto'
@@ -30,7 +32,7 @@ let timingStep=0
 if(timing)assert.ok(!catalog&&suite==='trace'&&variant==='jq')
 if(shellProbe)assert.ok(!catalog&&!timing&&suite==='trace'&&variant==='bash')
 if(catalog||shellProbe)process.env.CPA_API_KEY='local-probe-only'
-const root=mkdtempSync(join(process.cwd(),tenth?'trial10-':ninth?'trial9-':isolated?'trial8-':'trial3-'+suite+'-'+variant+'-')),home=join(root,'user'),profile=join(home,'.codex'),cwd=join(root,'storefront')
+const root=mkdtempSync(join(process.cwd(),eleventh?'trial11-':tenth?'trial10-':ninth?'trial9-':isolated?'trial8-':'trial3-'+suite+'-'+variant+'-')),home=join(root,'user'),profile=join(home,'.codex'),cwd=join(root,eleventh?'navidrome':'storefront')
 const tmp={HOME:home,USERPROFILE:home,LOCALAPPDATA:join(home,'local'),APPDATA:join(home,'roaming'),CODEX_HOME:profile,FASTCTX_TEST_BUILD_ID:randomUUID().slice(0,12),FASTCTX_TEST_RUNTIME_IDLE_MS:'1000',FASTCTX_LAZY_SHARED:'1'}
 import {proxy,prelude} from '../proxy.mjs'
 const cli=join(process.env.USERPROFILE,'.cargo','bin',ordinary?'codex.exe':'openai-codex.exe').replaceAll('\\','/')
@@ -47,7 +49,7 @@ tmp.FASTCTX_BASH='C:/Program Files/Git/bin/bash.exe'
 if(fastshell||variant==='bash')assert.ok(existsSync(tmp.FASTCTX_BASH),'Git Bash not installed')
 const task=tasks[0]
 console.log(basename(root),task)
-for(const dir of [profile,join(home,'.fastctx'),tmp.LOCALAPPDATA,tmp.APPDATA,cwd,join(cwd,'src'),join(cwd,'test')])mkdirSync(dir,{recursive:true})
+for(const dir of [profile,join(home,'.fastctx'),tmp.LOCALAPPDATA,tmp.APPDATA,cwd,...(eleventh?[]:[join(cwd,'src'),join(cwd,'test')])])mkdirSync(dir,{recursive:true})
 const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/CODEX|HAPI|CHATGPT|OPENAI|KEY|TOKEN|SECRET|AUTH|PASSWORD|BROWSER_USE|FASTCTX/i.test(k)))
 env.PATH=[process.execPath.slice(0,process.execPath.lastIndexOf('\\')),...Object.entries(env).filter(([k])=>k.toLowerCase()==='path').map(([,v])=>v)].join(';')
 delete env.Path
@@ -57,7 +59,7 @@ function sync(command,args,overrides={}){
  return p.stdout
 }
 const guide=guideFor(variant)
-const files=fixture(isolated?'':guide)
+const files=eleventh?{}:fixture(isolated?'':guide)
 if(isolated)delete files['AGENTS.md']
 for(const [name,data] of Object.entries(files)){
  mkdirSync(dirname(join(cwd,name)),{recursive:true})
@@ -65,14 +67,16 @@ for(const [name,data] of Object.entries(files)){
 }
 if(setup)await setup(cwd)
 const git=(...args)=>sync('git',['-c','core.autocrlf=false',...args])
-git('init','-q');git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','Initial checkout')
+if(!eleventh){git('init','-q');git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','Initial checkout')}
 function validate(stage,orig='[]'){
  const script='await ('+check.toString()+')('+stage+(extraCheck?','+extraCheck.toString():'')+')'
  return JSON.parse(sync(process.execPath,['--input-type=module','-e',script,orig]))
 }
-const original=JSON.stringify(oracle?oracle():validate(0))
+const original=eleventh?null:JSON.stringify(oracle?oracle():validate(0))
+if(!eleventh){
 console.log('before',validate(tasks.length,original))
 console.log('baseline',sync(process.execPath,['--test']).split('\n').filter(l=>/pass|fail/.test(l)))
+}
 if(!process.argv.includes('--live'))process.exit(0)
 const start=Date.now()
 const log=(...args)=>{const record=[((Date.now()-start)/1000).toFixed(1),...args];appendFileSync(join(root,'events.jsonl'),JSON.stringify(record)+'\n');if(args[0]!=='item/started')console.log(JSON.stringify(record).slice(0,240))}
@@ -271,7 +275,7 @@ log('loginRequired',account.requiresOpenaiAuth)
  log('ready',t.model,t.sandbox?.type,t.approvalPolicy,t.approvalsReviewer,t.instructionSources)
  if(isolated)assert.deepEqual(t.instructionSources??[],[],'unexpected inherited instructions')
  else if(pre||upstream)assert.ok(t.instructionSources.some(s=>s.toLowerCase().includes(basename(root).toLowerCase())),'missing repository instructions')
- if(process.argv.includes('--setup')){local.close();server.stdin.end();setTimeout(()=>server.kill(),3500).unref();await new Promise(r=>server.on('exit',r));process.exit(0)}
+ if(process.argv.includes('--setup')){local?.close();server.stdin.end();setTimeout(()=>server.kill(),3500).unref();await new Promise(r=>server.on('exit',r));process.exit(0)}
 for(const [i,task] of tasks.entries()){completed=false;turnId=undefined;log('stage',i+1)
  const ended=new Promise(r=>done=r)
   await rpc('turn/start',{threadId:t.thread.id,input:[{type:'text',text:shellProbe?'Check the shell version and exit status.':timing?'Time independent read-only commands and search.':task}],effort:'medium'})
@@ -286,8 +290,11 @@ for(const [i,task] of tasks.entries()){completed=false;turnId=undefined;log('sta
   if(timing){assert.equal(timingStep,7);break}
   if(shellProbe){assert.equal(timingStep,5);break}
 
+ if(eleventh)log('verification',i+1,check(cwd))
+ else{
  try{log('verification',i+1,validate(i+1,original))}catch(e){log('verificationError',e.message)}
  try{log('tests',sync(process.execPath,['--test']).split('\n').filter(l=>/pass|fail/.test(l)))}catch(e){log('testError',e.message)}
+ }
  log('changes',git('status','--short'),git('diff','--stat'))
 }
 }finally{local?.close();local?.closeAllConnections();server.stdin.end();setTimeout(()=>server.kill(),3500).unref()}

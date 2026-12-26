@@ -8,11 +8,16 @@ export function prelude(cwd, variant='full') {
   if(['neutral','short','named','compact'].includes(variant))return prelude(cwd,'jq')
   if(variant==='bash')return prelude(cwd,'jq')+'\n;'+readFileSync(new URL('./bash.js',import.meta.url),'utf8')
   if(variant==='rg')return prelude(cwd,'jq')+'\n;globalThis.rg=globalThis.grep; globalThis.rg_text=globalThis.grep_text; delete globalThis.grep; delete globalThis.grep_text;\n'
-  if (!['core','text','full','rules','write','edit','jq','fastshell','overview','run','shell','io','complete'].includes(variant)) throw Error('unknown PTC variant')
-  return readFileSync(new URL('./prelude.js',import.meta.url),'utf8')
+  if (!['core','text','full','rules','write','edit','jq','fastshell','overview','run','shell','io','complete','lean','tree','search','deferred'].includes(variant)) throw Error('unknown PTC variant')
+  const source=readFileSync(new URL('./prelude.js',import.meta.url),'utf8')
     .replace('/*ROOT*/""',()=>JSON.stringify(cwd.replaceAll('\\','/')))
-    .replace('/*VARIANT*/"full"',JSON.stringify(variant)) +
-    (['jq','fastshell','overview','complete'].includes(variant) ? '\n;' + readFileSync(new URL('./jq.js',import.meta.url),'utf8') : '')
+    .replace('/*VARIANT*/"full"',JSON.stringify(variant))
+  if (!['jq','fastshell','overview','complete','deferred'].includes(variant)) return source
+  const jq=readFileSync(new URL('./jq.js',import.meta.url),'utf8')
+  // Give jq its own namespace so glob expansion works without a global glob.
+  if (variant==='deferred') return source+'\n;globalThis.tools.jq=((globalThis)=>{\n'+jq+
+    '\nreturn globalThis.jq\n})({glob:globalThis.tools.glob,tools:globalThis.tools});\n'
+  return source+'\n;'+jq
 }
 function varint(n) {
   const a=[]

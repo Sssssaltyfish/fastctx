@@ -1,6 +1,34 @@
 import {readFileSync} from 'node:fs'
 import https from 'node:https'
 const ablations=['run','shell','io','complete']
+const study11=['lean','tree','search','deferred']
+function leanGuide(variant){
+  const search=variant==='search'
+  const parts=['## Code Mode globals',
+    'Async in exec. Paths relative to cwd or absolute.',
+    '```ts',
+    '// Git Bash',
+    'declare function run(cmd:string,o?:{cwd?:string,timeoutMs?:number}):Promise<{stdout:string,stderr:string,exitCode:number,timedOut:boolean,truncated:boolean}>',
+    '// Paths or globs. 1-based lines, limit per file.',
+    'type FileRow={path:string,text:string,revision?:string}',
+    'declare function read(files:string|string[]'+(search?'|Hit|Hit[]':'')+',o?:{offset?:number,limit?:number'+(search?',before?:number,after?:number':'')+'}):Promise<(FileRow&{offset:number,totalLines:number,nextOffset:number|null})[]>',
+    '// Modify complete read rows. Omit revision only to create.',
+    'declare function write(files:FileRow|FileRow[]):Promise<{count:number,fileCount:number,failed:number}>']
+  if(variant==='tree'||search)parts.push(
+    '// File counts, AGENTS.md locations and Git status.',
+    'declare function tree_text(path?:string,o?:{maxTokens?:number}):Promise<void>')
+  if(search)parts.push(
+    '// Rust regex. groups[0]=first capture.',
+    'type Hit={path:string,line:number,text:string,groups?:(string|null)[]}',
+    'type Search={path?:string,glob?:string|string[],offset?:number,limit?:number,multiline?:boolean,context?:number}',
+    'declare function grep(pattern:string,o?:Search):Promise<Hit[]>',
+    'declare function grep(pattern:string,o:Search&{mode:"files"}):Promise<string[]>',
+    'declare function grep(pattern:string,o:Search&{mode:"summary"}):Promise<{count:number,files:number}>')
+  parts.push('// run_text,read_text'+(search?',grep_text':'')+' print instead (Promise<void>). Same options plus maxTokens?:number (>=16).',
+    '// read_text also accepts cursor?:{index:number,line?:number,round?:number}.')
+  if(variant==='deferred')parts.push('// Discover additional file helpers on tools via ALL_TOOLS.')
+  return [...parts,'```',''].join('\n')
+}
 function ablationGuide(variant){
   // Reuse the same signatures in every arm. Hide dependencies of omitted helpers.
   const lines=guideFor('batchread').split('\n')
@@ -24,6 +52,7 @@ function ablationGuide(variant){
   return [...parts,'```',''].join('\n')
 }
 export function guideFor(variant){
+  if(study11.includes(variant))return leanGuide(variant)
   if(ablations.includes(variant))return ablationGuide(variant)
   if(variant==='overview')return guideFor('batchread')
     .replace('type Paths=', '// Compact tree with file counts and Git status.\ndeclare function tree_text(path?:string):Promise<void>\ntype Paths=')
@@ -89,7 +118,7 @@ export function strip(body,variant,isolated=false){
     if(item.role!=='developer'&&item.role!=='system')continue
     for(const block of item.content??[]){
       if(typeof block.text!=='string')continue
-      const line=ablations.includes(variant)||['fastshell','batchread','overview'].includes(variant)
+      const line=ablations.includes(variant)||study11.includes(variant)||['fastshell','batchread','overview'].includes(variant)
         ? /^- mcp__fastctx: Local-file tools: inspect \(max 32 text ranges\), search, replace\. Bash and background jobs\.\r?\n/gm
         : /^- mcp__fastctx: Local-file tools: inspect \(max 32 text ranges\), search, replace\.\r?\n/gm
       block.text=block.text.replace(line,()=>{removed++;return ''})
@@ -100,9 +129,10 @@ export function strip(body,variant,isolated=false){
   if(old)throw Error('Unexpected legacy surface '+old.length)
   if(removed!==expected)throw Error('Deferred lines removed '+removed)
   const header=JSON.stringify(body.input.filter(x=>['developer','system','user'].includes(x.role)))
-  if(ablations.includes(variant)){
-    const files=variant==='io'||variant==='complete'
+  if(ablations.includes(variant)||study11.includes(variant)){
+    const files=variant==='io'||variant==='complete'||study11.includes(variant)
     const names=['run',...(variant==='run'?[]:['run_text']),...(files?['read','read_text','write']:[]),
+      ...(['tree','search'].includes(variant)?['tree_text']:[]),...(variant==='search'?['grep','grep_text']:[]),
       ...(variant==='complete'?['tree_text','glob','glob_text','grep','grep_text','replace','replace_text','jq']:[])]
     for(const name of ['run','run_text','read','read_text','write','tree_text','glob','glob_text','grep','grep_text','replace','replace_text','jq']){
       const visible=name.endsWith('_text')?header.includes(name):header.includes('declare function '+name+'(')
@@ -159,7 +189,7 @@ export function forward(body,url,key,res,log,attempt=0){
         return
       }
     }
-    if(r.statusCode===200&&['4','5','6','7','8','9','10'].includes(process.env.PTC_STUDY))watchUsage(r,log)
+    if(r.statusCode===200&&['4','5','6','7','8','9','10','11'].includes(process.env.PTC_STUDY))watchUsage(r,log)
     res.writeHead(r.statusCode,{'Content-Type':r.headers['content-type']??'text/event-stream'})
     r.on('error',()=>res.destroy())
     r.pipe(res)
