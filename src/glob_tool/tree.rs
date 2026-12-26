@@ -35,7 +35,7 @@ pub(super) fn overview(
         || request.filter_mode.is_some()
     {
         return ToolResponse::error(
-            "Use tree with pattern [\"**/*\"], readable true and optional path only.",
+            "Use tree with pattern [\"**/*\"], readable true and optional path or max_tokens.",
         );
     }
     let root = match resolve_search_root(request.path.as_deref(), RootRequirement::Directory) {
@@ -51,7 +51,8 @@ pub(super) fn overview(
     } else {
         crate::ptc_display::path(&root.display)
     };
-    let text = tree.render(label, &status, budget.min(TOKENS));
+    let limit = crate::budget::requested_max_tokens().unwrap_or(TOKENS);
+    let text = tree.render(label, &status, budget.min(limit));
     if operation.check().is_err() {
         ToolResponse::error("Request cancelled.")
     } else if let Some(text) = text {

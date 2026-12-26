@@ -23,6 +23,45 @@ use tokio::sync::Semaphore;
 const MAX_FILE_OPERATIONS: usize = 8;
 const MAX_SHELL_OPERATIONS: usize = 16;
 const MAX_REPLACE_OPERATIONS: usize = 8;
+const MIN_FILE_TOKENS: usize = 16;
+
+fn supports_file_budget(name: &str) -> bool {
+    matches!(name, "inspect_local_file" | "grep" | "glob" | "replace")
+}
+
+// Validate at dispatch, before replace can acquire locks or mutate any files.
+// Leave run's own max_tokens argument in place for its outcome-specific budgets.
+fn take_file_budget(
+    name: &str,
+    args: &mut serde_json::Map<String, serde_json::Value>,
+    session: &SessionContext,
+) -> Result<Option<usize>, rmcp::ErrorData> {
+    if !supports_file_budget(name) {
+        return Ok(None);
+    }
+    let Some(value) = args.remove("max_tokens") else {
+        return Ok(None);
+    };
+    if session.environment.var("FASTCTX_PTC").as_deref() != Ok("1")
+        || args.get("data").is_some_and(|data| data != false)
+    {
+        return Err(rmcp::ErrorData::invalid_params(
+            "max_tokens requires FASTCTX_PTC=1 and readable:true.",
+            None,
+        ));
+    }
+    let limit = value
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| *n >= MIN_FILE_TOKENS)
+        .ok_or_else(|| {
+            rmcp::ErrorData::invalid_params(
+                format!("max_tokens must be an integer of at least {MIN_FILE_TOKENS}."),
+                None,
+            )
+        })?;
+    Ok(Some(limit))
+}
 
 /// Optional tool groups published by the single `fastctx` server.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -160,17 +199,20 @@ impl FastCtxServer {
                 .into();
                 properties.insert("readable".into(), flag);
                 if session.environment.var("FASTCTX_PTC").as_deref() == Ok("1") {
-                    match route.attr.name.as_ref() {
-                        "glob" => {
-                            properties.insert("tree".into(), serde_json::json!({"type":"boolean"}));
-                        }
-                        "run" => {
-                            properties.insert(
-                                "max_tokens".into(),
-                                serde_json::json!({"type":"integer","minimum":16}),
-                            );
-                        }
-                        _ => {}
+                    let name = route.attr.name.as_ref();
+                    if name == "glob" {
+                        properties.insert("tree".into(), serde_json::json!({"type":"boolean"}));
+                    }
+                    if supports_file_budget(name) {
+                        properties.insert("max_tokens".into(), serde_json::json!({
+                            "type":"integer","minimum":MIN_FILE_TOKENS,
+                            "description":"Readable text only, including notes. Capped by the tool budget."
+                        }));
+                    } else if name == "run" {
+                        properties.insert(
+                            "max_tokens".into(),
+                            serde_json::json!({"type":"integer","minimum":16}),
+                        );
                     }
                 }
             }
@@ -339,11 +381,13 @@ impl ServerHandler for FastCtxServer {
         {
             args.entry("data").or_insert(true.into());
         }
-        self.tool_router
+        let limit = take_file_budget(&request.name, args, &self.session)?;
+        let call = self
+            .tool_router
             .call(rmcp::handler::server::tool::ToolCallContext::new(
                 self, request, context,
-            ))
-            .await
+            ));
+        crate::budget::REQUESTED_MAX_TOKENS.scope(limit, call).await
     }
 
     fn get_info(&self) -> ServerInfo {

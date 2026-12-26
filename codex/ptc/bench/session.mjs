@@ -1,13 +1,16 @@
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,appendFileSync,existsSync} from 'node:fs'
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,appendFileSync,existsSync,symlinkSync,unlinkSync} from 'node:fs'
 import {spawn,spawnSync} from 'node:child_process'
 import {join,basename,dirname} from 'node:path'
 const variant=process.argv.find(v=>v.startsWith('--case='))?.slice(7)
 const suite=process.argv.find(v=>v.startsWith('--suite='))?.slice(8)??'ledger'
-const ninth=process.env.PTC_STUDY==='9'
+const tenth=process.env.PTC_STUDY==='10'
+const ordinary=tenth
+const ninth=tenth||process.env.PTC_STUDY==='9'
 const isolated=ninth||process.env.PTC_STUDY==='8'
 const library=suite==='clearing'
 assert.ok(['ledger','routes','trace','audit','large','search','parcel','clearing','cohort'].includes(suite))
-if(ninth)assert.ok(['none','pre','batchread','overview'].includes(variant))
+if(tenth)assert.ok(['none','pre','run','shell','io','complete'].includes(variant)&&['clearing','cohort','parcel'].includes(suite))
+else if(ninth)assert.ok(['none','pre','batchread','overview'].includes(variant))
 else if(isolated)assert.ok(['none','pre','fastshell','batchread'].includes(variant))
 if(suite==='parcel'||variant==='batchread')assert.ok(isolated,'requires study 8 or later')
 if(library||suite==='cohort'||variant==='overview')assert.ok(ninth,'requires study 9')
@@ -27,16 +30,16 @@ let timingStep=0
 if(timing)assert.ok(!catalog&&suite==='trace'&&variant==='jq')
 if(shellProbe)assert.ok(!catalog&&!timing&&suite==='trace'&&variant==='bash')
 if(catalog||shellProbe)process.env.CPA_API_KEY='local-probe-only'
-const root=mkdtempSync(join(process.cwd(),ninth?'trial9-':isolated?'trial8-':'trial3-'+suite+'-'+variant+'-')),home=join(root,'user'),profile=join(home,'.codex'),cwd=join(root,'storefront')
+const root=mkdtempSync(join(process.cwd(),tenth?'trial10-':ninth?'trial9-':isolated?'trial8-':'trial3-'+suite+'-'+variant+'-')),home=join(root,'user'),profile=join(home,'.codex'),cwd=join(root,'storefront')
 const tmp={HOME:home,USERPROFILE:home,LOCALAPPDATA:join(home,'local'),APPDATA:join(home,'roaming'),CODEX_HOME:profile,FASTCTX_TEST_BUILD_ID:randomUUID().slice(0,12),FASTCTX_TEST_RUNTIME_IDLE_MS:'1000',FASTCTX_LAZY_SHARED:'1'}
 import {proxy,prelude} from '../proxy.mjs'
-const cli=join(process.env.USERPROFILE,'.cargo','bin','openai-codex.exe').replaceAll('\\','/')
+const cli=join(process.env.USERPROFILE,'.cargo','bin',ordinary?'codex.exe':'openai-codex.exe').replaceAll('\\','/')
 const host=process.env.CODE_MODE_HOST
-assert.ok(existsSync(cli)&&existsSync(host),'need openai-codex and CODE_MODE_HOST')
+assert.ok(existsSync(cli)&&existsSync(host),'need '+cli+' and CODE_MODE_HOST')
 const upstream=variant==='upstream',pre=variant!=='none'&&!upstream, lab=catalog?'catalog':'bench'
-const fastshell=['fastshell','batchread','overview'].includes(variant)
-assert.ok(['none','pre','old','core','text','full','rules','write','edit','jq','rg','upstream','neutral','short','bash','named','compact','fastshell','batchread','overview'].includes(variant))
-const exe=upstream?join(process.env.USERPROFILE,'.fastctx','bin','fastctx.exe'):['pre','old'].includes(variant)?process.env.OLD_FASTCTX:variant==='overview'?process.env.PTC9_FASTCTX:process.env.PTC_FASTCTX
+const fastshell=tenth?pre&&variant!=='pre':['fastshell','batchread','overview'].includes(variant)
+if(!tenth)assert.ok(['none','pre','old','core','text','full','rules','write','edit','jq','rg','upstream','neutral','short','bash','named','compact','fastshell','batchread','overview'].includes(variant))
+const exe=upstream?join(process.env.USERPROFILE,'.fastctx','bin','fastctx.exe'):['pre','old'].includes(variant)?process.env.OLD_FASTCTX:tenth?process.env.PTC10_FASTCTX:variant==='overview'?process.env.PTC9_FASTCTX:process.env.PTC_FASTCTX
 if(upstream)delete tmp.FASTCTX_LAZY_SHARED
 if(pre)assert.ok(existsSync(exe),'missing FastCtx binary')
 if(pre&&!['pre','old'].includes(variant))tmp.FASTCTX_PTC='1'
@@ -74,6 +77,7 @@ if(!process.argv.includes('--live'))process.exit(0)
 const start=Date.now()
 const log=(...args)=>{const record=[((Date.now()-start)/1000).toFixed(1),...args];appendFileSync(join(root,'events.jsonl'),JSON.stringify(record)+'\n');if(args[0]!=='item/started')console.log(JSON.stringify(record).slice(0,240))}
 log('variant',variant,suite)
+if(ordinary)log('ordinary',true)
 if(isolated){
  assert.ok(!existsSync(join(cwd,'AGENTS.md')))
  log('project',git('rev-parse','HEAD^{tree}').trim(),git('ls-files','-z').split('\0').length-1)
@@ -86,10 +90,11 @@ if(upstream){
   log('upstreamVersion',version)
   assert.equal(version,'fastctx 0.2.6')
 }
-let provider=readFileSync(join(process.env.USERPROFILE,'.codex','openai-codex.config.toml'),'utf8').split('[agents.')[0].replace('"xhigh"','"medium"')
+let provider=ordinary?'':readFileSync(join(process.env.USERPROFILE,'.codex','openai-codex.config.toml'),'utf8').split('[agents.')[0].replace('"xhigh"','"medium"')
 let local,summary
 const localKey=randomUUID()
 const pendingReview=new Set()
+if(!ordinary){
 const endpoint=new URL(provider.match(/^base_url\s*=\s*"([^"]+)"/m)[1].replace(/\/$/,'')+'/responses')
 assert.equal(endpoint.protocol,'https:')
 assert.ok(process.env.CPA_API_KEY)
@@ -140,7 +145,7 @@ assert.ok(process.env.CPA_API_KEY)
   const all=JSON.stringify(body),tools=JSON.stringify(body.tools??[])
   console.log('catalog-context',all.match(/.{0,75}mcp__fastctx.{0,150}/)?.[0],all.match(/.{0,45}inspect_local_file.{0,85}/)?.[0])
   summary={variant,toolsBytes:Buffer.byteLength(tools),names:[...new Set(all.match(/mcp__fastctx__\w+/g)??[])],schemaInTools:/mcp__fastctx|inspect_local_file|FASTCTX_STRUCTURED|nextOffset/.test(tools),guide:all.includes('await glob(pattern'),totalNames:(all.match(/mcp__fastctx/g)??[]).length,locations:Object.keys(body).filter(k=>/mcp__fastctx|inspect_local_file/.test(JSON.stringify(body[k])))}
-  summary.guide=variant==='pre'?all.includes('await glob(pattern'):all.includes('declare function glob')===pre
+  summary.guide=variant==='pre'?all.includes('await glob(pattern'):tenth?all.includes('declare function run(')===fastshell:all.includes('declare function glob')===pre
   summary.legacy=(all.match(/mcp__fastctx|inspect_local_file|Local-file tools: inspect|FastCtx catalog|mcp_servers\.fastctx|FASTCTX_STRUCTURED/gi)??[])
   summary.context=all.match(/.{0,30}Local-file tools: inspect.{0,90}/)?.[0]
   log('catalog',summary)
@@ -151,10 +156,11 @@ assert.ok(process.env.CPA_API_KEY)
  await once(local,'listening')
  provider=provider.split('[model_providers.cpa]')[0]+'[model_providers.cpa]\nname="local"\nbase_url="http://127.0.0.1:'+local.address().port+'/v1"\nenv_key="CPA_API_KEY"\nwire_api="responses"\nrequires_openai_auth=false\nsupports_websockets=false\n'
 }
+}
 // Explicit MXC fails closed. prefer_mxc alone can fall back to interactive Windows setup.
 const config=provider+'\n[windows]\nsandbox = "mxc"\n'
-for (const file of ['openai-codex.config.toml','config.toml']) writeFileSync(join(profile,file),config)
-const probe=sync(cli,['-c','windows.sandbox=mxc','sandbox','--include-managed-config','--permission-profile',':workspace','--','cmd.exe','/d','/c','echo','MXC_OK'],{timeout:90000,env:{...env,CPA_API_KEY:process.env.CPA_API_KEY,USERPROFILE:process.env.USERPROFILE,HOME:process.env.USERPROFILE,LOCALAPPDATA:process.env.LOCALAPPDATA,APPDATA:process.env.APPDATA}})
+for (const file of ordinary?['config.toml']:['openai-codex.config.toml','config.toml']) writeFileSync(join(profile,file),config)
+const probe=sync(cli,['-c','windows.sandbox=mxc','sandbox','--include-managed-config','--permission-profile',':workspace','--','cmd.exe','/d','/c','echo','MXC_OK'],{timeout:90000,env:{...env,...(ordinary?{}:{CPA_API_KEY:process.env.CPA_API_KEY}),USERPROFILE:process.env.USERPROFILE,HOME:process.env.USERPROFILE,LOCALAPPDATA:process.env.LOCALAPPDATA,APPDATA:process.env.APPDATA}})
 assert.equal(probe.trim(),'MXC_OK')
 log('probe','mxc')
 const source=!pre?'':['pre','old'].includes(variant)?readFileSync(new URL(variant+'.js',import.meta.url),'utf8'):prelude(cwd,variant)
@@ -163,6 +169,7 @@ log('setup',cli,profile,lab)
 const params=['app-server','--listen','stdio://','--log-dir',join(root,'log'),'-c','windows.sandbox=mxc']
 if(pre)params.push('--code-mode-host',bridge.url)
 const settings={'features.code_mode_host':true,'features.code_mode.enabled':true,'features.memories':false,'model_reasoning_effort':'medium','features.code_mode.direct_only_tool_namespaces':[],['projects.'+JSON.stringify(cwd)+'.trust_level']:'trusted'}
+if(ordinary)settings['features.apps']=false
 if(upstream){
  settings['features.code_mode.direct_only_tool_namespaces']=['mcp__fastctx']
  Object.assign(settings,{'mcp_servers.fastctx.command':exe,'mcp_servers.fastctx.args':['serve'],'mcp_servers.fastctx.startup_timeout_sec':120,'mcp_servers.fastctx.tool_timeout_sec':300})
@@ -184,8 +191,16 @@ if(library)Object.assign(settings,{
  'mcp_servers.bulletins.omit_tools_from':['direct']
 })
 for(const [k,v] of Object.entries(settings))params.push('-c',k+'='+JSON.stringify(v))
-assert.ok(process.env.CPA_API_KEY)
-const server=spawn(cli,params,{cwd,env:{...env,USERPROFILE:process.env.USERPROFILE,HOME:process.env.USERPROFILE,LOCALAPPDATA:process.env.LOCALAPPDATA,APPDATA:process.env.APPDATA,CPA_API_KEY:localKey},windowsHide:true})
+if(ordinary){
+  assert.ok(!catalog&&!timing&&!shellProbe,'ordinary sessions use direct ChatGPT login')
+  // Let the CLI read its normal login. No credential is copied to the task or logs.
+  const auth=join(profile,'auth.json')
+  const original=join(process.env.CODEX_HOME||join(process.env.USERPROFILE,'.codex'),'auth.json')
+  assert.ok(existsSync(original),'Sign into codex with ChatGPT first')
+  symlinkSync(original,auth,'file')
+  process.on('exit',()=>{try{unlinkSync(auth)}catch(e){if(e.code!=='ENOENT')console.error('Could not unlink trial login',e.code)}})
+}else assert.ok(process.env.CPA_API_KEY)
+const server=spawn(cli,params,{cwd,env:{...env,USERPROFILE:process.env.USERPROFILE,HOME:process.env.USERPROFILE,LOCALAPPDATA:process.env.LOCALAPPDATA,APPDATA:process.env.APPDATA,...(ordinary?{}:{CPA_API_KEY:localKey})},windowsHide:true})
 const send=m=>server.stdin.write(JSON.stringify(m)+'\n')
 let id=0,done,completed=false,threadId,turnId
 function trace(type,data){
@@ -239,7 +254,8 @@ try{
    assert.deepEqual(names,['fetch','search'])
    log('library',names)
  }
- if(variant==='overview')assert.ok(tools.tools.glob.inputSchema.properties.tree&&tools.tools.run.inputSchema.properties.max_tokens)
+ if(variant==='overview'||variant==='complete')assert.ok(tools.tools.glob.inputSchema.properties.tree&&tools.tools.run.inputSchema.properties.max_tokens)
+ if(tenth&&fastshell)for(const tool of Object.values(tools.tools))assert.ok(tool.inputSchema.properties.max_tokens)
  log('tools',Object.keys(tools?.tools||{}))
 assert.equal(Object.keys(tools?.tools||{}).length,variant==='none'?0:fastshell?5:4)
 if(fastshell)assert.ok(tools.tools.run.inputSchema.properties.readable)
@@ -247,8 +263,10 @@ if(tools)assert.equal(!!tools.tools.grep.inputSchema.properties.readable,!upstre
 const account=await rpc('account/read',{refreshToken:false})
 log('auth',account.account?.type)
 log('loginRequired',account.requiresOpenaiAuth)
- const t=await rpc('thread/start',{cwd,...(isolated&&guide?{developerInstructions:guide}:{}),model:'openai/gpt-6.3-astra',modelProvider:'cpa',approvalPolicy:'on-request',approvalsReviewer:'auto_review',sandbox:'workspace-write',ephemeral:true,experimentalRawEvents:true})
- log('provider',t.modelProvider);assert.equal(t.modelProvider,'cpa');assert.equal(t.sandbox.type,'workspaceWrite')
+ if(ordinary)assert.equal(account.account?.type,'chatgpt','expected existing CLI ChatGPT login')
+ const model=ordinary?'gpt-6.3-astra':'openai/gpt-6.3-astra',modelProvider=ordinary?'openai':'cpa'
+ const t=await rpc('thread/start',{cwd,...(isolated&&guide?{developerInstructions:guide}:{}),model,modelProvider,approvalPolicy:'on-request',approvalsReviewer:'auto_review',sandbox:'workspace-write',ephemeral:true,experimentalRawEvents:true})
+ log('provider',t.modelProvider);assert.equal(t.modelProvider,modelProvider);assert.equal(t.sandbox.type,'workspaceWrite')
  threadId=t.thread.id
  log('ready',t.model,t.sandbox?.type,t.approvalPolicy,t.approvalsReviewer,t.instructionSources)
  if(isolated)assert.deepEqual(t.instructionSources??[],[],'unexpected inherited instructions')

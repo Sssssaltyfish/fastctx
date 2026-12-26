@@ -1,6 +1,30 @@
 import {readFileSync} from 'node:fs'
 import https from 'node:https'
+const ablations=['run','shell','io','complete']
+function ablationGuide(variant){
+  // Reuse the same signatures in every arm. Hide dependencies of omitted helpers.
+  const lines=guideFor('batchread').split('\n')
+  const block=(start,end)=>{
+    const i=lines.findIndex(s=>s.startsWith(start)),j=lines.findIndex(s=>s.startsWith(end))
+    if(i<0||j<=i)throw Error('Missing declaration block '+start)
+    return lines.slice(i,j)
+  }
+  const all=variant==='complete',files=all||variant==='io'
+  const names=all?'glob_text,grep_text,read_text,replace_text,run_text':files?'read_text,run_text':'run_text'
+  const parts=block('## Code','type Paths=')
+  if(all)parts.push('// Compact tree with file counts,AGENTS.md locations and Git status.',
+    'declare function tree_text(path?:string,o?:{maxTokens?:number}):Promise<void>',...block('type Paths=','// Batch paths'))
+  if(files)for(const line of block('// Batch paths','// Whole-file'))
+    parts.push(all?line:line.replace('paths,globs or hits','paths or globs').replace('|Hit','').replace('&{before?:number,after?:number}',''))
+  if(all)parts.push(...block('// Whole-file','// Git Bash'))
+  parts.push(...block('// Git Bash','// glob_text'))
+  if(variant!=='run')parts.push('// '+names+' '+(variant==='shell'?'takes':'take')+' the same arguments plus maxTokens?:number (>=16),print'+(variant==='shell'?'s':'')+' budgeted output and return'+(variant==='shell'?'s':'')+' Promise<void>.',
+    '// run_text favors the tail and includes exit status.')
+  if(files)parts.push('// read_text also accepts cursor?:{index:number,line?:number,round?:number}.')
+  return [...parts,'```',''].join('\n')
+}
 export function guideFor(variant){
+  if(ablations.includes(variant))return ablationGuide(variant)
   if(variant==='overview')return guideFor('batchread')
     .replace('type Paths=', '// Compact tree with file counts and Git status.\ndeclare function tree_text(path?:string):Promise<void>\ntype Paths=')
     .replace('// read_text also','// run_text also accepts maxTokens?:number (>=16). Tail-biased, exit status included.\n// read_text also')
@@ -65,7 +89,7 @@ export function strip(body,variant,isolated=false){
     if(item.role!=='developer'&&item.role!=='system')continue
     for(const block of item.content??[]){
       if(typeof block.text!=='string')continue
-      const line=['fastshell','batchread','overview'].includes(variant)
+      const line=ablations.includes(variant)||['fastshell','batchread','overview'].includes(variant)
         ? /^- mcp__fastctx: Local-file tools: inspect \(max 32 text ranges\), search, replace\. Bash and background jobs\.\r?\n/gm
         : /^- mcp__fastctx: Local-file tools: inspect \(max 32 text ranges\), search, replace\.\r?\n/gm
       block.text=block.text.replace(line,()=>{removed++;return ''})
@@ -76,6 +100,16 @@ export function strip(body,variant,isolated=false){
   if(old)throw Error('Unexpected legacy surface '+old.length)
   if(removed!==expected)throw Error('Deferred lines removed '+removed)
   const header=JSON.stringify(body.input.filter(x=>['developer','system','user'].includes(x.role)))
+  if(ablations.includes(variant)){
+    const files=variant==='io'||variant==='complete'
+    const names=['run',...(variant==='run'?[]:['run_text']),...(files?['read','read_text','write']:[]),
+      ...(variant==='complete'?['tree_text','glob','glob_text','grep','grep_text','replace','replace_text','jq']:[])]
+    for(const name of ['run','run_text','read','read_text','write','tree_text','glob','glob_text','grep','grep_text','replace','replace_text','jq']){
+      const visible=name.endsWith('_text')?header.includes(name):header.includes('declare function '+name+'(')
+      if(visible!==names.includes(name))throw Error('Unexpected '+name+' visibility for '+variant)
+    }
+    return {removed,legacy:0,variant,names}
+  }
   const compact=['compact','fastshell','batchread','overview'].includes(variant)
   if(header.includes('declare function tree_text(')!==(variant==='overview'))throw Error('Incorrect tree declaration')
   if(compact&&(!header.includes('glob_text,grep_text,read_text,replace_text,run_text take the same arguments')||
@@ -125,7 +159,7 @@ export function forward(body,url,key,res,log,attempt=0){
         return
       }
     }
-    if(r.statusCode===200&&['4','5','6','7','8','9'].includes(process.env.PTC_STUDY))watchUsage(r,log)
+    if(r.statusCode===200&&['4','5','6','7','8','9','10'].includes(process.env.PTC_STUDY))watchUsage(r,log)
     res.writeHead(r.statusCode,{'Content-Type':r.headers['content-type']??'text/event-stream'})
     r.on('error',()=>res.destroy())
     r.pipe(res)

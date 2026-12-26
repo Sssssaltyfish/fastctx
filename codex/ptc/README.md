@@ -339,3 +339,65 @@ fixed bulletin archive only for this task, including for `none`. No live
 search provider is required. Stats checks bulletin use alongside the artifacts
 and counts FastCtx calls separately from bulletin calls. The output directory
 holds the raw logs and CSV files outside the checkout.
+
+### Study 10 · six-arm ablation with the standard Codex CLI
+
+Study 10 uses the ordinary `codex.exe` under `~/.cargo/bin`, signed in with
+ChatGPT, and GPT-6.3 Astra at medium effort. Each session gets a fresh checkout
+and CODEX_HOME. A temporary file symlink points to the CLI's existing auth.json
+and is unlinked when the runner exits. This requires Windows file symlink
+support. The study uses the native provider directly and leaves the user's
+configuration alone. Its isolation checks cover the recorded guide, injected
+globals, MCP catalog and actual calls. The runner does not intercept the
+provider's prompt, so a CLI-generated deferred server description may remain.
+
+| Arm | FastCtx globals |
+| --- | --- |
+| none | No FastCtx server or injected globals |
+| pre | Historical four bindings and instructions |
+| run | Structured Git Bash only |
+| shell | run, run_text |
+| io | shell plus read, read_text, write |
+| complete | io plus glob, grep, replace, their text forms, jq and tree_text |
+
+The last four arms share one binary and the same backend permissions. The
+bridge excludes the underlying FastCtx tools from Code Mode discovery and
+installs only the functions in that arm. Native tools remain available. All
+three study 9 tasks and their checks are shared across arms.
+
+All study 10 text helpers accept `maxTokens` in options, a safe integer of at
+least 16. For tree use `tree_text(".",{maxTokens:200})`. The cap affects the
+display only, including the report of a committed replacement. A file
+selection with an explicit budget advances one line per range per round,
+then groups the visible rows by path. A line too long for a fresh page is
+marked with its number and skipped, allowing the other files to advance.
+Read that line separately with a higher budget or use structured read.
+Repeat the original arguments and copy the returned cursor verbatim.
+`{index,round}` is relative to the selected ranges. Sequential reads without
+an explicit budget retain the old cursor. Both resolve paths on each page.
+An ordinary structured range starting on line 1 and reaching EOF can be
+written back with its snapshot revision even when an explicit limit was
+given. Partial ranges and search windows remain read-only.
+
+Use Node 26, the existing `CODE_MODE_HOST` and `OLD_FASTCTX` settings, and
+point `PTC10_FASTCTX` at the current build. Run from a fresh output directory.
+
+```powershell
+$env:FASTCTX_BASH = 'C:/Program Files/Git/bin/bash.exe'
+$env:PTC_STUDY = '10'
+$env:PTC_JOBS = '3'
+node "$bench/verify.mjs" --study10
+$jobs = foreach ($arm in 'none','pre','run','shell','io','complete') {
+  foreach ($task in 'parcel','cohort','clearing') { "$task-$arm" }
+}
+node "$bench/batch.mjs" s1 @jobs
+node "$bench/stats.mjs" --study10
+```
+
+Use `--progress` while running. Retry infrastructure interruptions under
+`s1r1` with just the affected jobs. Use `s2` for another complete block.
+The paired analysis rejects duplicate completions and missing cells.
+The USD column applies the earlier per-million rates to main-thread usage
+for comparison. Auxiliary usage and billed totals are unavailable through
+this path. Requests count usage updates. Source-level wrapper and inline
+Node counts are heuristics, while shell and MCP counts use completion events.

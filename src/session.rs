@@ -398,7 +398,6 @@ pub(crate) fn current_dir() -> std::io::Result<PathBuf> {
 }
 
 /// Returns an active native environment value, falling back only outside a tool request.
-#[cfg(feature = "pdf")]
 pub(crate) fn var_os(name: &str) -> Option<OsString> {
     ACTIVE_ENVIRONMENT.with(|slot| match slot.borrow().as_ref() {
         Some(environment) => environment.var_os(name),

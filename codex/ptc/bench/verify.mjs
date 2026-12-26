@@ -17,8 +17,9 @@ for(const [p,s] of Object.entries({
   'src/b.ts':'other\n','src/[id].ts':'route\n','src/i.ts':'plain\n',
   'large.txt':'word 123\n'.repeat(130000)
 }))writeFileSync(join(cwd,p),s)
-const overview=process.argv.includes('--overview')
-const exe=resolve(overview?process.env.PTC9_FASTCTX??process.env.PTC_FASTCTX:process.env.PTC_FASTCTX)
+const ablation=process.argv.includes('--study10')
+const overview=ablation||process.argv.includes('--overview')
+const exe=resolve(ablation?process.env.PTC10_FASTCTX:overview?process.env.PTC9_FASTCTX??process.env.PTC_FASTCTX:process.env.PTC_FASTCTX)
 const shell=overview||process.argv.includes('--fastshell')
 const child=spawn(exe,shell?['serve','--enable-shell']:['serve'],{cwd,windowsHide:true,env:{...process.env,HOME:root,USERPROFILE:root,
   FASTCTX_STANDALONE:'1',FASTCTX_PTC:'1',FASTCTX_STRUCTURED:'1',FASTCTX_READ_TOKEN_BUDGET:'220'}})
@@ -37,7 +38,7 @@ function rpc(method,params){
     send({id,method,params})
   })
 }
-const timer=setTimeout(()=>child.kill(),45000)
+const timer=setTimeout(()=>child.kill(),ablation?90000:45000)
 try{
   await rpc('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'ptc-verify',version:'1'}})
   send({method:'notifications/initialized'})
@@ -77,8 +78,34 @@ try{
     runInNewContext(prelude(cwd,variant),h)
     return h
   }
+  if(ablation){
+    const names=['run','run_text','read','read_text','write','tree_text','glob','glob_text','grep','grep_text','replace','replace_text','jq']
+    for(const [arm,n] of [['run',1],['shell',2],['io',5],['complete',13]]){
+      const h=fresh(arm)
+      assert.deepEqual(names.filter(k=>typeof h[k]==='function'),names.slice(0,n),arm)
+      assert.equal(h.ALL_TOOLS.length,0)
+      assert.equal(Object.keys(h.tools).length,0)
+    }
+    const io=fresh('io'),full=fresh('complete')
+    await io.read_text(['src/a.ts','src/b.ts'],{maxTokens:80})
+    const sample=emitted.pop()
+    assert.ok(sample.includes('abc-1')&&sample.includes('other'),sample)
+    await full.glob_text('src/*',{maxTokens:80})
+    assert.match(emitted.pop(),/a\.ts/)
+    await full.grep_text('key:',{path:'src',maxTokens:100})
+    assert.match(emitted.pop(),/abc-1/)
+    await full.replace_text('src/a.ts','key:','changed:',{dryRun:true,maxTokens:16})
+    assert.match(emitted.pop(),/2/)
+    await full.tree_text('src',{maxTokens:80})
+    assert.match(emitted.pop(),/b\.ts/)
+    await assert.rejects(full.replace_text('src/a.ts','key:','oops',{maxTokens:2}),/maxTokens/)
+    assert.equal((await io.read('src/a.ts'))[0].text,rows[0].text)
+    const [bounded]=await io.read('src/i.ts',{limit:1000})
+    assert.equal((await io.write({...bounded,text:'replacement\n'})).count,1)
+    assert.equal((await io.write(bounded)).failed,1)
+  }
   if(shell){
-    const h=fresh(overview?'overview':'fastshell')
+    const h=fresh(ablation?'complete':overview?'overview':'fastshell')
     if(overview){
       await h.tree_text()
       const tree=emitted.pop()
@@ -129,7 +156,7 @@ try{
   const next=fresh('write')
   const [snapshot]=await next.read('src/b.ts')
   assert.equal(snapshot.revision.length,64)
-  const [partial]=await next.read('src/b.ts',{limit:1})
+  const [partial]=await next.read('src/a.ts',{limit:1})
   await assert.rejects(next.write(partial),/complete read/)
   const [big]=await next.read('large.txt')
   assert.equal(big.revision.length,64)

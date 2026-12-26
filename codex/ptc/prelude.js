@@ -1,7 +1,9 @@
 // Inject before each Code Mode cell. The host substitutes the session cwd and study arm.
 (() => {
   const g = globalThis, root = /*ROOT*/"", variant = /*VARIANT*/"full"
-  const overview = variant === 'overview'
+  const study10 = ['run','shell','io','complete'].includes(variant)
+  const shellOnly = variant === 'run' || variant === 'shell'
+  const overview = study10 || variant === 'overview'
   const fastshell = overview || variant === 'fastshell'
   const enhanced = fastshell || ['rules','write','edit','jq'].includes(variant)
   const api = {}, prefix = 'mcp__fastctx__'
@@ -17,6 +19,12 @@
   const many = x => Array.isArray(x) ? x : [x]
   const local = row => typeof row === 'string' ? relative(row) : {...row, path: relative(row.path)}
   const emit = s => g.text(s.endsWith('\n') ? s : s + '\n')
+  function budget(print, maxTokens) {
+    if (!study10 || maxTokens === undefined) return {}
+    if (!print) throw Error('maxTokens applies only to _text')
+    if (!Number.isSafeInteger(maxTokens) || maxTokens < 16) throw Error('maxTokens must be an integer >=16')
+    return {max_tokens:maxTokens}
+  }
   const call = async (key, args, readable) => {
     const result = await api[key]({...args, readable})
     if (result.isError) throw Error(result.content?.[0]?.text || key + ' failed')
@@ -47,14 +55,14 @@
       args.offset = result.nextOffset
     }
   }
-  const glob = print => (pattern = '**/*', {path, sort, ignore, offset, limit} = {}) =>
-    search('glob', {pattern: many(pattern), path, sort, filter_mode: ignore === false ? 'all' : 'ignore', offset}, limit, print)
+  const glob = print => (pattern = '**/*', {path, sort, ignore, offset, limit, maxTokens} = {}) =>
+    search('glob', {pattern: many(pattern), path, sort, filter_mode: ignore === false ? 'all' : 'ignore', offset,...budget(print,maxTokens)}, limit, print)
   const grep = print => (pattern, {path, glob, type, mode = 'content', caseInsensitive, onlyMatching,
-    multiline, context, before, after, offset, limit, encoding, fallbackEncoding} = {}) =>
+    multiline, context, before, after, offset, limit, encoding, fallbackEncoding, maxTokens} = {}) =>
     search('grep', {pattern, path, glob: glob == null ? undefined : many(glob), type,
       output_mode: mode === 'files' ? 'files_with_matches' : mode, case_insensitive: caseInsensitive,
       only_matching: onlyMatching, multiline, context, before_context: before, after_context: after,
-      offset, encoding, fallback_encoding: fallbackEncoding}, limit, print)
+      offset, encoding, fallback_encoding: fallbackEncoding,...budget(print,maxTokens)}, limit, print)
 
   const read = print => async (files, options = {}) => {
     const select = many(files).map(f => f?.line == null ? f : {path: f.path, line: f.line, endLine: f.endLine})
@@ -63,7 +71,7 @@
     let cursor = print ? options.cursor : undefined
     const rows = []
     for (;;) {
-      const result = await call('inspect_local_file', {select, before, after, offset, limit, encoding, cursor}, print)
+      const result = await call('inspect_local_file', {select, before, after, offset, limit, encoding, cursor,...budget(print,options.maxTokens)}, print)
       if (print) return
       for (const [i, row] of result.files.entries()) {
         if (row.error) throw Error(relative(row.path) + ': ' + row.error)
@@ -93,6 +101,8 @@
   const replace = print => async (files, pattern, replacement, options) => {
     const batch = Array.isArray(pattern)
     const {dryRun, maxReplacements, expect, encoding, fallbackEncoding, ...flags} = (batch ? replacement : options) ?? {}
+    const cap = budget(print, flags.maxTokens)
+    if (study10) delete flags.maxTokens
     const target = Array.isArray(files) ? {path: '.', paths: files} : {path: files}
     if (target.paths?.length === 0) {
       if (expect != null && expect !== 0) throw Error('Expected ' + expect + ' matches, got 0. Nothing written.')
@@ -102,7 +112,7 @@
         skipped: 0, unreachable: 0, truncated: false, ...(batch ? {editCounts: pattern.map(() => 0)} : {})}
     }
     const edits = batch ? {edits: pattern.map(rule)} : {pattern, replacement}
-    const result = await call('replace', {...target, ...rule(flags), ...edits, dry_run: dryRun,
+    const result = await call('replace', {...target, ...rule(flags), ...edits, ...cap, dry_run: dryRun,
       ...(enhanced ? {literal_replacement:true, expect} : {}),
       max_replacements: maxReplacements, encoding, fallback_encoding: fallbackEncoding}, print)
     if (print) return
@@ -111,6 +121,7 @@
   }
 
   for (const [name, bind] of Object.entries({glob, grep, read, replace})) {
+    if (shellOnly || (variant === 'io' && name !== 'read')) continue
     g[name] = bind(false)
     if (variant !== 'core') g[name + '_text'] = bind(true)
   }
@@ -134,7 +145,7 @@
     })
     return changes.length ? report(await call('replace',{path:'.',changes},false)) : {count:0,fileCount:0,failed:0}
   }
-  if (fastshell || variant === 'write' || variant === 'jq') g.write = write
+  if ((fastshell && !shellOnly) || variant === 'write' || variant === 'jq') g.write = write
   if (variant === 'edit') g.edit = (files, transform) => write(files.flatMap(f => {
     complete(f)
     const next = transform(f.text, f.path)
@@ -144,7 +155,8 @@
   }))
   if (fastshell) {
     if (typeof api.run !== 'function') throw Error('Missing FastCtx run binding')
-    if (overview) g.tree_text = path => call('glob',{pattern:['**/*'],path,tree:true},true)
+    if (variant === 'overview' || variant === 'complete')
+      g.tree_text = (path,{maxTokens}={}) => call('glob',{pattern:['**/*'],path,tree:true,...budget(true,maxTokens)},true)
     const run = print => async (command, {cwd, timeoutMs, encoding, ...extra} = {}) => {
       let max_tokens
       if (overview && print && Object.hasOwn(extra,'maxTokens')) {
@@ -158,7 +170,7 @@
       return call('run', {command, cwd, timeout_ms:timeoutMs, encoding, login_shell:false,max_tokens}, print)
     }
     g.run = run(false)
-    g.run_text = run(true)
+    if (variant !== 'run') g.run_text = run(true)
   } else if (variant === 'full' || enhanced) {
     g.run = async (cmd, {cwd, maxTokens, yieldMs} = {}) => {
       const r = await g.tools.exec_command({cmd, workdir: cwd, max_output_tokens: maxTokens, yield_time_ms: yieldMs})

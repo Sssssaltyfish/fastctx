@@ -2,7 +2,8 @@
 
 use crate::background_status::{BackgroundDecorator, BackgroundStatus};
 use crate::budget::{
-    ErrorBudgetAdapter, ResponseBudgetCeiling, error_budget_hint, estimate_tokens,
+    ErrorBudgetAdapter, ErrorClass, REQUESTED_MAX_TOKENS, ResponseBudgetCeiling, error_budget_hint,
+    estimate_tokens, requested_max_tokens,
 };
 use crate::context_guard::{BurstClaim, BurstTicket};
 use crate::file_executor::GrepGlobExecutor;
@@ -57,6 +58,21 @@ impl BurstFormatter {
     }
 
     fn rendered(mut self, response: ToolResponse) -> PendingBurstResponse {
+        // Most formatters fit their own pages. Also bound unpaged diagnostics
+        // and multi-block text after status insertion, without cutting a cursor.
+        let response = if requested_max_tokens().is_some() {
+            let limit = error_budget_hint(self.budget_variable);
+            let adapter = ErrorBudgetAdapter::new(limit, "max_tokens");
+            if response.is_error {
+                adapter.adapt(response)
+            } else if response_text_tokens(&response) > limit {
+                adapter.error(ErrorClass::Budget, "Increase max_tokens.")
+            } else {
+                response
+            }
+        } else {
+            response
+        };
         self.ceiling.take();
         PendingBurstResponse {
             response,
@@ -105,22 +121,25 @@ impl PendingBurstResponse {
     }
 }
 
-fn response_accounted_tokens(response: &ToolResponse) -> usize {
-    let text_tokens = response
+fn response_text_tokens(response: &ToolResponse) -> usize {
+    response
         .content
         .iter()
         .filter_map(|content| match content {
             ToolContent::Text(text) => Some(estimate_tokens(text)),
             ToolContent::Image { .. } => None,
         })
-        .fold(0_usize, usize::saturating_add);
+        .fold(0_usize, usize::saturating_add)
+}
+
+fn response_accounted_tokens(response: &ToolResponse) -> usize {
     let image_tokens = response
         .content
         .iter()
         .filter(|content| matches!(content, ToolContent::Image { .. }))
         .count()
         .saturating_mul(GUARDED_IMAGE_TOKEN_RESERVATION);
-    text_tokens.saturating_add(image_tokens)
+    response_text_tokens(response).saturating_add(image_tokens)
 }
 
 fn is_budget_starvation(response: &ToolResponse) -> bool {
@@ -301,6 +320,14 @@ impl CancellableBlockingRequest {
     }
 }
 
+// Tokio task-local settings do not automatically cross spawn_blocking.
+fn spawn_tool_work<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    let limit = requested_max_tokens();
+    tokio::task::spawn_blocking(move || REQUESTED_MAX_TOKENS.sync_scope(limit, work))
+}
+
 /// Runs synchronous tool work behind a shared semaphore and converts its response.
 pub(crate) async fn run_blocking(
     session: Arc<SessionContext>,
@@ -325,7 +352,7 @@ pub(crate) async fn run_blocking(
         }
     };
     let failure_session = Arc::clone(&session);
-    match tokio::task::spawn_blocking(move || {
+    match spawn_tool_work(move || {
         let _permit = permit;
         session.activate(|| {
             await_test_tool_barrier();
@@ -490,7 +517,7 @@ async fn run_blocking_cancellable_with_context(
 
     let completion_context = operation_context.clone();
     let failure_session = Arc::clone(&session);
-    let result = tokio::task::spawn_blocking(move || {
+    let result = spawn_tool_work(move || {
         let _permit = permit;
         session.activate(|| {
             await_test_tool_barrier();

@@ -21,6 +21,16 @@ pub const RUN_TOKEN_BUDGET_ENV: &str = "FASTCTX_RUN_TOKEN_BUDGET";
 /// Per-tool budget for background job output polling.
 pub const JOB_OUTPUT_TOKEN_BUDGET_ENV: &str = "FASTCTX_JOB_OUTPUT_TOKEN_BUDGET";
 
+tokio::task_local! {
+    // Only readable PTC file calls supply this override. Task scope isolates
+    // concurrent requests even when the runtime moves them between workers.
+    pub(crate) static REQUESTED_MAX_TOKENS: Option<usize>;
+}
+
+pub(crate) fn requested_max_tokens() -> Option<usize> {
+    REQUESTED_MAX_TOKENS.try_with(|limit| *limit).ok().flatten()
+}
+
 /// Effective budget for one tool and the variable that supplied it, used for precise errors.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TokenBudget {
@@ -212,6 +222,9 @@ fn configured_token_budget() -> Result<usize, String> {
 /// Reads a tool budget; omission inherits the global value and explicit values may not exceed it.
 pub fn tool_token_budget(variable: &'static str) -> Result<TokenBudget, String> {
     let mut budget = configured_tool_token_budget(variable)?;
+    if requested_max_tokens().is_some_and(|limit| limit < budget.value) {
+        budget.variable = "max_tokens";
+    }
     budget.value = apply_response_ceiling(budget.value);
     budget.value = apply_response_reservation(variable, budget.value);
     Ok(budget)
@@ -256,6 +269,7 @@ pub(crate) fn error_budget_hint(variable: &'static str) -> usize {
 }
 
 fn apply_response_ceiling(configured: usize) -> usize {
+    let configured = requested_max_tokens().map_or(configured, |limit| limit.min(configured));
     RESPONSE_BUDGET_CEILING.with(|slot| {
         slot.borrow()
             .map_or(configured, |ceiling| configured.min(ceiling))

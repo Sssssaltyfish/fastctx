@@ -1039,6 +1039,17 @@ fn format_dry_run(
         &fallback_note(analyzed, fallback_label),
         budget,
         analyzed.iter().any(|file| file.previews_truncated),
+        || {
+            let state = if tally.is_empty() {
+                "Complete"
+            } else {
+                "Partial"
+            };
+            format!(
+                "{state}: dry run, {total_matches} {}",
+                plural(total_matches, "match", "matches")
+            )
+        },
     )
 }
 
@@ -1089,7 +1100,17 @@ fn format_apply(
         listed: 0,
     };
     let terminal = terminal_with_skips(&terminal, &tally, 0).unwrap_or(terminal);
-    render_report(&groups, &terminal, extra_notes, budget, false)
+    render_report(&groups, &terminal, extra_notes, budget, false, || {
+        let state = if tally.is_empty() && failures.is_empty() {
+            "Complete"
+        } else {
+            "Partial"
+        };
+        format!(
+            "{state}: {replacements} {} written",
+            plural(replacements, "replacement", "replacements")
+        )
+    })
 }
 
 /// A run that could not enter every path did not finish the job, however well
@@ -1111,6 +1132,7 @@ fn render_report(
     extra_notes: &[String],
     budget: usize,
     force_truncated: bool,
+    compact: impl FnOnce() -> String,
 ) -> ToolResponse {
     let all_lines = groups
         .iter()
@@ -1174,7 +1196,21 @@ fn render_report(
                 extra_notes,
                 expanded.value,
                 force_truncated,
+                compact,
             );
+        }
+        // An explicit display cap affects only the report. The edit has
+        // already run, so never suggest repeating it to recover the list.
+        if crate::budget::requested_max_tokens().is_some() {
+            let summary = format!(
+                "(List omitted.)\n{}",
+                terminal.replace(" — see the report above", "")
+            );
+            return ToolResponse::text(if estimate_tokens(&summary) <= budget {
+                summary
+            } else {
+                compact()
+            });
         }
         ToolResponse::error(format!(
             "FASTCTX_TOKEN_BUDGET={budget} is too small to return the required status note. Increase it and retry."

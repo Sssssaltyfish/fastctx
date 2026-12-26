@@ -32,6 +32,9 @@ pub struct ReadCursor {
     pub index: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
+    /// Number of full preview rounds already consumed, relative to each range.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<usize>,
 }
 
 pub(super) fn read(mut request: ReadRequest, select: Vec<ReadSelection>) -> ToolResponse {
@@ -46,13 +49,14 @@ pub(super) fn read(mut request: ReadRequest, select: Vec<ReadSelection>) -> Tool
             "select is an alternative to file_path, files and paths for text reads only.",
         );
     }
+    let fresh = request.cursor.is_none();
     let cursor = request.cursor.take().unwrap_or_default();
-    let mut entries = match resolve(&request, select) {
+    let (mut entries, version_candidates) = match resolve(&request, select) {
         Ok(entries) => entries,
         Err(e) => return ToolResponse::error(e),
     };
     if cursor.index >= entries.len() {
-        if cursor.index == 0 && cursor.line.is_none() {
+        if cursor.index == 0 && cursor.line.is_none() && cursor.round.is_none() {
             return if request.data {
                 ToolResponse::data(json!({"files":[]}))
             } else {
@@ -61,11 +65,16 @@ pub(super) fn read(mut request: ReadRequest, select: Vec<ReadSelection>) -> Tool
         }
         return ToolResponse::error("Cursor is outside the selection.");
     }
-    // Eligibility is determined by the original selection, before a transport
-    // cursor narrows its first row. All hit windows have an explicit limit.
-    let resume_full_file = cursor.line.is_some()
-        && entries[cursor.index].offset.unwrap_or(1) == 1
-        && entries[cursor.index].limit.is_none();
+    if cursor.round.is_some() && (request.data || cursor.line.is_some()) {
+        return ToolResponse::error(
+            "Preview cursor requires a readable selection without cursor.line.",
+        );
+    }
+    if cursor.round.is_some()
+        || (fresh && !request.data && crate::budget::requested_max_tokens().is_some())
+    {
+        return preview::display(entries, cursor);
+    }
     if let Some(line) = cursor.line {
         let entry = &mut entries[cursor.index];
         let start = entry.offset.unwrap_or(1);
@@ -76,7 +85,7 @@ pub(super) fn read(mut request: ReadRequest, select: Vec<ReadSelection>) -> Tool
         entry.offset = Some(line);
     }
     if request.data {
-        structured(request, entries, cursor.index, resume_full_file)
+        structured(request, entries, cursor.index, version_candidates)
     } else {
         display(entries, cursor.index)
     }
@@ -85,10 +94,13 @@ pub(super) fn read(mut request: ReadRequest, select: Vec<ReadSelection>) -> Tool
 fn resolve(
     request: &ReadRequest,
     select: Vec<ReadSelection>,
-) -> Result<Vec<BatchReadEntry>, String> {
+) -> Result<(Vec<BatchReadEntry>, Vec<bool>), String> {
     if request.offset == Some(0) || request.limit == Some(0) {
         return Err("offset and limit must be positive.".into());
     }
+    // Eligibility belongs to the original selection, before a transport
+    // cursor narrows a range. Hit windows are always read-only.
+    let mut candidates = vec![false; select.len()];
     let mut entries = Vec::new();
     let mut hits: HashMap<String, Vec<(usize, usize, usize)>> = HashMap::new();
     let patterns = select
@@ -103,6 +115,7 @@ fn resolve(
         })
         .collect::<Vec<_>>();
     for (i, path) in crate::file_selection::expand(&patterns)? {
+        candidates[i] = request.offset.unwrap_or(1) == 1;
         entries.push((
             i,
             BatchReadEntry {
@@ -124,6 +137,7 @@ fn resolve(
                     return Err("offset and limit must be positive.".into());
                 }
                 e.path = display_path(&local_target(&e.path)?);
+                candidates[i] = e.offset.unwrap_or(1) == 1;
                 entries.push((i, e));
             }
             ReadSelection::Hit {
@@ -178,7 +192,7 @@ fn resolve(
         }
     }
     entries.sort_by_key(|(i, _)| *i);
-    Ok(entries.into_iter().map(|(_, e)| e).collect())
+    Ok(entries.into_iter().map(|(i, e)| (e, candidates[i])).unzip())
 }
 
 // Decode and fingerprint the same immutable capture. Hashing the live path
@@ -213,11 +227,22 @@ fn read_versioned(path: &Path, display: &str, request: &ReadRequest) -> Result<V
             return Err("The file no longer contains the requested continuation.".into());
         }
     }
+    // A trailing LF creates an empty display line with no more raw text to read.
+    let last = validated
+        .total_lines
+        .saturating_sub(usize::from(validated.has_trailing_newline));
+    let end = offset.saturating_add(request.limit.unwrap_or(usize::MAX));
     let mut bytes = Vec::new();
-    reader
-        .take(DATA_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(io_error)?;
+    let mut bounded = reader.take(DATA_BYTES as u64 + 1);
+    if end > last {
+        bounded.read_to_end(&mut bytes).map_err(io_error)?;
+    } else {
+        for _ in offset..end {
+            if bounded.read_until(b'\n', &mut bytes).map_err(io_error)? == 0 {
+                break;
+            }
+        }
+    }
     let next = if bytes.len() > DATA_BYTES {
         let Some(last) = bytes[..DATA_BYTES].iter().rposition(|&c| c == b'\n') else {
             return Err("A text line exceeds 1 MiB.".into());
@@ -225,15 +250,17 @@ fn read_versioned(path: &Path, display: &str, request: &ReadRequest) -> Result<V
         bytes.truncate(last + 1);
         Some(offset + bytes.iter().filter(|&&c| c == b'\n').count())
     } else {
-        None
+        (end <= last).then_some(end)
     };
     let text =
         String::from_utf8(bytes).map_err(|_| validated.malformed_rejection().message(display))?;
-    let revision = crate::revision::snapshot_revision(&snapshot).map_err(io_error)?;
     let mut row = json!({
         "path":display, "encoding":validated.detected.source_encoding.unwrap_or("utf-8"),
-        "offset":offset, "totalLines":validated.total_lines, "nextOffset":next, "revision":revision
+        "offset":offset, "totalLines":validated.total_lines, "nextOffset":next
     });
+    if end > last {
+        row["revision"] = json!(crate::revision::snapshot_revision(&snapshot).map_err(io_error)?);
+    }
     row["text"] = Value::String(text);
     Ok(row)
 }
@@ -242,7 +269,7 @@ fn structured(
     mut request: ReadRequest,
     entries: Vec<BatchReadEntry>,
     start: usize,
-    resume_full_file: bool,
+    version_candidates: Vec<bool>,
 ) -> ToolResponse {
     // Reserve response envelope and the longest possible cursor (two usize fields).
     let mut remaining = DATA_BYTES - 128;
@@ -254,11 +281,7 @@ fn structured(
         request.encoding = e.encoding;
         let path = parse_input_path(&e.path);
         let mut response = match std::fs::metadata(&path) {
-            Ok(metadata)
-                if metadata.is_file()
-                    && e.limit.is_none()
-                    && (e.offset.unwrap_or(1) == 1 || (index == start && resume_full_file)) =>
-            {
+            Ok(metadata) if metadata.is_file() && version_candidates[index] => {
                 match read_versioned(&path, &e.path, &request) {
                     Ok(row) => ToolResponse::data(row),
                     Err(reason) => ToolResponse::error(reason),
@@ -278,7 +301,10 @@ fn structured(
         let mut size = json_len(&row) + 1;
         if size > remaining {
             if !files.is_empty() {
-                next = Some(ReadCursor { index, line: None });
+                next = Some(ReadCursor {
+                    index,
+                    ..Default::default()
+                });
                 break;
             }
             // Raw bytes can fit the read buffer while JSON escaping overflows the wire budget.
@@ -327,7 +353,11 @@ fn structured(
             .filter(|&line| line < end);
         files.push(row);
         if more.is_some() {
-            next = Some(ReadCursor { index, line: more });
+            next = Some(ReadCursor {
+                index,
+                line: more,
+                round: None,
+            });
             break;
         }
     }
@@ -355,7 +385,12 @@ fn display(entries: Vec<BatchReadEntry>, start: usize) -> ToolResponse {
             let mut output = format!("{body}{separator}{segment}");
             let end = output.len();
             if next < total {
-                let cursor = serde_json::to_string(&ReadCursor { index: next, line }).unwrap();
+                let cursor = serde_json::to_string(&ReadCursor {
+                    index: next,
+                    line,
+                    round: None,
+                })
+                .unwrap();
                 output.push_str(&format!("\n\n[Partial: repeat with cursor:{cursor}]"));
             }
             (estimate_tokens(&output) <= budget.value).then_some((output, end))
@@ -408,6 +443,8 @@ fn display(entries: Vec<BatchReadEntry>, start: usize) -> ToolResponse {
     }
     ToolResponse::text(body)
 }
+
+mod preview;
 
 #[cfg(test)]
 mod tests {
@@ -504,7 +541,8 @@ mod tests {
         fs::write(&path, raw).unwrap();
         let out = run(json!({"data":true,"select":[
             path, {"path":path,"offset":2}, {"path":path,"limit":1},
-            {"path":path,"line":1,"endLine":2}
+            {"path":path,"line":1,"endLine":2},
+            {"path":path,"offset":1,"limit":2},{"path":path,"limit":10}
         ]}))
         .data
         .unwrap();
@@ -512,7 +550,11 @@ mod tests {
         assert_eq!(rows[0]["revision"], crate::revision::revision(raw));
         assert_eq!(rows[0]["text"], "alpha\r\nbeta\r\n");
         assert_eq!(rows[3]["text"], rows[0]["text"]);
-        assert!(rows[1..].iter().all(|row| row.get("revision").is_none()));
+        assert!(rows[1..4].iter().all(|row| row.get("revision").is_none()));
+        assert_eq!(rows[2]["text"], "alpha\r\n");
+        assert_eq!(rows[2]["nextOffset"], 2);
+        assert_eq!(rows[4], rows[0]);
+        assert_eq!(rows[5], rows[0]);
     }
 
     #[test]
@@ -521,7 +563,7 @@ mod tests {
         let path = display_path(&dir.path().join("big.txt"));
         let mut body = format!("{}\n", "x".repeat(60_000)).repeat(20);
         fs::write(&path, &body).unwrap();
-        let mut args = json!({"data":true, "select":[path]});
+        let mut args = json!({"data":true, "select":[path], "limit":20});
         let first = run(args.clone()).data.unwrap();
         args["cursor"] = first["nextCursor"].clone();
         let second = run(args.clone()).data.unwrap();
@@ -542,6 +584,105 @@ mod tests {
             first["files"][0]["revision"]
         );
         assert_eq!(changed["files"][0]["text"], second["files"][0]["text"]);
+    }
+
+    #[test]
+    fn bounded_preview_rounds_resume_relative_to_each_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = crate::paths::canonical_existing(dir.path()).unwrap();
+        for name in ["first", "second", "third"] {
+            let lines = (1..=36)
+                .map(|i| format!("{name} item {i}"))
+                .collect::<Vec<_>>();
+            fs::write(cwd.join(name), lines.join("\n")).unwrap();
+        }
+        let ptc = std::sync::Arc::new(crate::session::SessionEnvironment::new(
+            cwd,
+            vec![("FASTCTX_PTC".into(), "1".into())],
+        ));
+        ptc.activate(|| {
+            let mut args = json!({"select":[
+                {"path":"first","offset":2,"limit":30},
+                {"path":"second","offset":11,"limit":12},
+                {"path":"third","offset":33},
+                {"path":"absent"}
+            ]});
+            let mut rows = HashMap::<String, Vec<usize>>::new();
+            let mut diagnostics = 0;
+            let mut partial_round = false;
+            let mut finished = false;
+            for page in 0..50 {
+                let cap = if page == 0 { 80 } else { 27 };
+                let response =
+                    crate::budget::REQUESTED_MAX_TOKENS.sync_scope(Some(cap), || run(args.clone()));
+                assert!(!response.is_error, "{response:?}");
+                let ToolContent::Text(body) = &response.content[0] else {
+                    panic!()
+                };
+                assert!(estimate_tokens(body) <= cap, "{body}");
+                diagnostics += usize::from(body.contains("absent"));
+                for row in body.lines() {
+                    if let Some((n, text)) = row.split_once('\t') {
+                        let (name, num) = text.split_once(" item ").unwrap();
+                        assert_eq!(n, num);
+                        rows.entry(name.to_owned())
+                            .or_default()
+                            .push(n.parse().unwrap());
+                    }
+                }
+                if page == 0 {
+                    assert_eq!(rows.len(), 3, "{body}");
+                }
+                let Some((_, tail)) = body.rsplit_once("cursor:") else {
+                    finished = true;
+                    break;
+                };
+                args["cursor"] = serde_json::from_str(tail.trim_end_matches(']')).unwrap();
+                assert!(args["cursor"]["round"].is_number());
+                partial_round |= args["cursor"]["index"] != 0;
+            }
+            assert!(finished && partial_round);
+            assert_eq!(diagnostics, 1);
+            assert_eq!(rows["first"], (2..=31).collect::<Vec<_>>());
+            assert_eq!(rows["second"], (11..=22).collect::<Vec<_>>());
+            assert_eq!(rows["third"], (33..=36).collect::<Vec<_>>());
+        });
+    }
+
+    #[test]
+    fn oversized_preview_line_does_not_block_other_ranges() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = crate::paths::canonical_existing(dir.path()).unwrap();
+        fs::write(
+            cwd.join("wide"),
+            format!("skip\n{}\nafter", "Xy!".repeat(800)),
+        )
+        .unwrap();
+        fs::write(cwd.join("small"), "visible").unwrap();
+        let ptc = std::sync::Arc::new(crate::session::SessionEnvironment::new(
+            cwd,
+            vec![("FASTCTX_PTC".into(), "1".into())],
+        ));
+        ptc.activate(|| {
+            let mut args = json!({"select":[{"path":"wide","offset":2},"small"]});
+            let response =
+                crate::budget::REQUESTED_MAX_TOKENS.sync_scope(Some(60), || run(args.clone()));
+            let ToolContent::Text(body) = &response.content[0] else {
+                panic!()
+            };
+            assert!(estimate_tokens(body) <= 60);
+            assert!(
+                body.contains("wide\n2\t[omitted") && body.contains("small\n1\tvisible"),
+                "{body}"
+            );
+            let (_, tail) = body.rsplit_once("cursor:").unwrap();
+            args["cursor"] = serde_json::from_str(tail.trim_end_matches(']')).unwrap();
+            let resumed = run(args);
+            let ToolContent::Text(last) = &resumed.content[0] else {
+                panic!()
+            };
+            assert_eq!(last, "wide\n3\tafter");
+        });
     }
 
     #[test]

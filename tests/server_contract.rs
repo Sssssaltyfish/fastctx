@@ -37,6 +37,80 @@ fn fastctx_command_for_home(home: &std::path::Path) -> Command {
 }
 
 #[test]
+fn ptc_file_limits_bound_pages_without_limiting_edits() {
+    use common::{McpSession, mcp_text};
+    use serde_json::json;
+
+    let temp = tempfile::tempdir().unwrap();
+    for i in 0..40 {
+        write(&temp.path().join(format!("folder-{i}/a.txt")), "old\n");
+    }
+    write(&temp.path().join("lines.txt"), "old\n".repeat(80));
+    let mut command = fastctx_command();
+    command
+        .current_dir(temp.path())
+        .env("FASTCTX_PTC", "1")
+        .env("FASTCTX_STRUCTURED", "1");
+    let mut session = McpSession::start(command);
+    let tokens = |s: &str| tiktoken_rs::o200k_base_singleton().encode_ordinary(s).len();
+    let mut pages = Vec::new();
+    for (tool, mut args, limit, continuation) in [
+        (
+            "inspect_local_file",
+            json!({"select":["lines.txt"]}),
+            100,
+            "cursor",
+        ),
+        ("grep", json!({"pattern":"old"}), 72, "offset="),
+        ("glob", json!({"pattern":["**/*"]}), 80, "offset="),
+        (
+            "glob",
+            json!({"pattern":["**/*"], "tree":true}),
+            96,
+            "tree truncated",
+        ),
+    ] {
+        args["readable"] = json!(true);
+        args["max_tokens"] = json!(limit);
+        pages.push((session.begin_call(tool, args), limit, continuation));
+    }
+    for (id, limit, continuation) in pages {
+        let response = session.await_response(id);
+        assert_eq!(response["result"]["isError"], false, "{response}");
+        let text = mcp_text(&response);
+        assert!(
+            tokens(text) <= limit && text.contains(continuation),
+            "{text}"
+        );
+    }
+    let mut args = json!({"path":".", "pattern":"old", "replacement":"new", "readable":true});
+    for invalid in [json!(15), json!(null), json!(16.5), json!("16")] {
+        args["max_tokens"] = invalid;
+        let response = session.call("replace", args.clone());
+        assert_eq!(response["error"]["code"], -32602, "{response}");
+    }
+    args["max_tokens"] = json!(16);
+    args["readable"] = json!(false);
+    let response = session.call("replace", args.clone());
+    assert_eq!(response["error"]["code"], -32602, "{response}");
+    args["readable"] = json!(true);
+    args["expect"] = json!(120);
+    let response = session.call("replace", args);
+    assert_eq!(response["result"]["isError"], false, "{response}");
+    let report = mcp_text(&response);
+    assert!(report.contains("120") && tokens(report) <= 16, "{report}");
+    for i in 0..40 {
+        assert_eq!(
+            std::fs::read(temp.path().join(format!("folder-{i}/a.txt"))).unwrap(),
+            b"new\n"
+        );
+    }
+    let response = session.call("glob", json!({"pattern":["**/*"], "readable":true}));
+    assert!(tokens(mcp_text(&response)) > 100, "{response}");
+    assert!(session.close().success());
+}
+
+#[test]
 fn all_nine_tools_publish_explicit_three_hint_annotations() {
     let tools = FastCtxServer::with_options(ServerOptions::all()).tool_definitions();
     assert_eq!(tools.len(), 9);

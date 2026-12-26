@@ -8,11 +8,11 @@ export function prelude(cwd, variant='full') {
   if(['neutral','short','named','compact'].includes(variant))return prelude(cwd,'jq')
   if(variant==='bash')return prelude(cwd,'jq')+'\n;'+readFileSync(new URL('./bash.js',import.meta.url),'utf8')
   if(variant==='rg')return prelude(cwd,'jq')+'\n;globalThis.rg=globalThis.grep; globalThis.rg_text=globalThis.grep_text; delete globalThis.grep; delete globalThis.grep_text;\n'
-  if (!['core','text','full','rules','write','edit','jq','fastshell','overview'].includes(variant)) throw Error('unknown PTC variant')
+  if (!['core','text','full','rules','write','edit','jq','fastshell','overview','run','shell','io','complete'].includes(variant)) throw Error('unknown PTC variant')
   return readFileSync(new URL('./prelude.js',import.meta.url),'utf8')
     .replace('/*ROOT*/""',()=>JSON.stringify(cwd.replaceAll('\\','/')))
     .replace('/*VARIANT*/"full"',JSON.stringify(variant)) +
-    (['jq','fastshell','overview'].includes(variant) ? '\n;' + readFileSync(new URL('./jq.js',import.meta.url),'utf8') : '')
+    (['jq','fastshell','overview','complete'].includes(variant) ? '\n;' + readFileSync(new URL('./jq.js',import.meta.url),'utf8') : '')
 }
 function varint(n) {
   const a=[]
