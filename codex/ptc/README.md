@@ -542,3 +542,40 @@ source's output price overlap main usage. They are diagnostic and must
 never be added to the total. Reuse the same rates and cache accounting
 for every comparison.
 The rates from study 10 serve only to normalize usage for comparison.
+
+### Study 13 · wait decisions and remaining time
+
+This is an offline analysis of the original study 10–12 block. Run
+`node "$bench/stats12.mjs"` in that results directory first, then
+`node "$bench/stats13.mjs"`. It joins the step ledger to raw calls,
+returns and host events. It never runs a recorded command. The output
+includes per-wait, mixed-call candidate, command and summary CSVs, plus
+`ptc13-analysis.json`. Mixed calls are excluded from the wait denominator.
+A wait that hands off a new process handle has changed state even if
+stdout is empty. Adjacent JSON results from a batch count as unchanged
+only when every member is still running with empty output.
+
+For an audited breakdown, run `node "$bench/stats13.mjs" --template`
+once and fill a copy of `ptc13-template.tsv` named `ptc13-review.tsv`.
+Keep the IDs and hashes. Review the surrounding calls and outstanding
+operations, then give every row a class and a short evidence note.
+
+* R covers a non-pending, informative return within 500 ms.
+* W identifies independent work that appears later in the same turn.
+  Enter that step number in `laterStep`. Count only the independent
+  part, respecting writes, outstanding approvals and test snapshots.
+* D means the next useful action appears to depend on the result.
+* U leaves ambiguous dependencies unresolved.
+
+Leave `laterStep` blank outside W. Re-run the script to validate the
+review and deduplicate W by session, turn and proposed later step.
+The next recorded action and a reviewer's counterfactual are separate.
+Keep raw traces, labels and reports in the local results directory.
+
+The replay trains on study 11 native command events containing `go test`
+and evaluates on study 12. Durations can include approval, failure and
+other commands. At each elapsed time only longer events contribute to
+the residual quantiles. Starting at ten seconds, race each synthetic
+timer against the recorded end, ignoring model time and intermediate
+output. Timer counts do not measure stall detection, task speedups or
+token savings.

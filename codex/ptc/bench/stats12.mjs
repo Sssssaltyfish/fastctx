@@ -145,12 +145,19 @@ function category(p,previous,index){
   if(/\b(?:grep|grep_text|read|read_text|glob|glob_text|run|run_text|exec_command)\s*\(/.test(s))return 'inspect'
   return 'other'
 }
-function noProgress(body){
+function noProgress(body,action){
+  // A completed Code Mode cell may hand off a still-running process.
+  // Even if stdout is empty this is new state for the caller.
+  if(action==='wait'&&!body.startsWith('Script running with cell ID'))return false
+  if(!body.includes('\nOutput:\n'))return false
   const payload=body.slice(body.indexOf('\nOutput:\n')+9).trim()
   if(!payload)return body.startsWith('Script running with cell ID')
-  // A batch that returns even one completed command is informative.
+  // Adjacent text() blocks can produce multiple JSON objects with no newline.
+  // Parse only flat records with empty output. A completed member, partial
+  // output, a non-JSON suffix or a nested record makes the batch informative.
   try{
-    return payload.split('\n').every(line=>{
+    const records=payload.match(/\{[^{}]*\}\s*/g)
+    return records?.join('')===payload&&records.every(line=>{
       const item=JSON.parse(line)
       return item.session_id!=null&&item.exit_code==null&&item.output===''
     })
@@ -177,7 +184,7 @@ for(const t of sessions){
       const pending=['poll','wait'].includes(categoryName)&&
         (/^Script running with cell ID/.test(call.body)||/"session_id"\s*:\s*\d+/.test(call.body))
       t.rows.push({study:t.study,suite:t.suite,variant:t.variant,dir:t.dir,turn:start[2],step:j+1,action:categoryName,
-        pending:+pending,empty:+(pending&&noProgress(call.body)),denied:+/go11.{1,10}build.{0,240}Access is denied/i.test(call?.body??''),
+        pending:+pending,empty:+(pending&&noProgress(call.body,categoryName)),denied:+/go11.{1,10}build.{0,240}Access is denied/i.test(call?.body??''),
         ...metrics(event[3],call?sizes[cursor++]:0,call?sizes[cursor++]:0)})
       last=call
     }
