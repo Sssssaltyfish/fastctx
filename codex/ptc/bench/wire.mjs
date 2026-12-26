@@ -1,9 +1,9 @@
 import {readFileSync} from 'node:fs'
 import https from 'node:https'
 const ablations=['run','shell','io','complete']
-const study11=['lean','tree','search','deferred']
+const study11=['lean','tree','search','deferred','hits']
 function leanGuide(variant){
-  const search=variant==='search'
+  const search=variant==='search',hits=search||variant==='hits'
   const parts=['## Code Mode globals',
     'Async in exec. Paths relative to cwd or absolute.',
     '```ts',
@@ -11,12 +11,15 @@ function leanGuide(variant){
     'declare function run(cmd:string,o?:{cwd?:string,timeoutMs?:number}):Promise<{stdout:string,stderr:string,exitCode:number,timedOut:boolean,truncated:boolean}>',
     '// Paths or globs. 1-based lines, limit per file.',
     'type FileRow={path:string,text:string,revision?:string}',
-    'declare function read(files:string|string[]'+(search?'|Hit|Hit[]':'')+',o?:{offset?:number,limit?:number'+(search?',before?:number,after?:number':'')+'}):Promise<(FileRow&{offset:number,totalLines:number,nextOffset:number|null})[]>',
+    'declare function read(files:string|string[]'+(hits?'|Hit|Hit[]':'')+',o?:{offset?:number,limit?:number'+(hits?',before?:number,after?:number':'')+'}):Promise<(FileRow&{offset:number,totalLines:number,nextOffset:number|null})[]>',
     '// Modify complete read rows. Omit revision only to create.',
     'declare function write(files:FileRow|FileRow[]):Promise<{count:number,fileCount:number,failed:number}>']
   if(variant==='tree'||search)parts.push(
     '// File counts, AGENTS.md locations and Git status.',
     'declare function tree_text(path?:string,o?:{maxTokens?:number}):Promise<void>')
+  if(variant==='hits')parts.push(
+    'type Hit={path:string,line:number,text:string}',
+    'declare function grep(pattern:string,o?:{path?:string,glob?:string|string[]}):Promise<Hit[]>')
   if(search)parts.push(
     '// Rust regex. groups[0]=first capture.',
     'type Hit={path:string,line:number,text:string,groups?:(string|null)[]}',
@@ -133,7 +136,7 @@ export function strip(body,variant,isolated=false){
     const files=variant==='io'||variant==='complete'||study11.includes(variant)
     const names=['run',...(variant==='run'?[]:['run_text']),...(files?['read','read_text','write']:[]),
       ...(['tree','search'].includes(variant)?['tree_text']:[]),...(variant==='search'?['grep','grep_text']:[]),
-      ...(variant==='complete'?['tree_text','glob','glob_text','grep','grep_text','replace','replace_text','jq']:[])]
+      ...(variant==='hits'?['grep']:[]),...(variant==='complete'?['tree_text','glob','glob_text','grep','grep_text','replace','replace_text','jq']:[])]
     for(const name of ['run','run_text','read','read_text','write','tree_text','glob','glob_text','grep','grep_text','replace','replace_text','jq']){
       const visible=name.endsWith('_text')?header.includes(name):header.includes('declare function '+name+'(')
       if(visible!==names.includes(name))throw Error('Unexpected '+name+' visibility for '+variant)

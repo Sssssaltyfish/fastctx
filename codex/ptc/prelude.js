@@ -1,7 +1,7 @@
 // Inject before each Code Mode cell. The host substitutes the session cwd and study arm.
 (() => {
   const g = globalThis, root = /*ROOT*/"", variant = /*VARIANT*/"full"
-  const study11 = ['lean','tree','search','deferred'].includes(variant)
+  const study11 = ['lean','tree','search','deferred','hits'].includes(variant)
   const study10 = study11 || ['run','shell','io','complete'].includes(variant)
   const shellOnly = variant === 'run' || variant === 'shell'
   const overview = study10 || variant === 'overview'
@@ -137,11 +137,11 @@
   }
 
   const bindings = shellOnly ? {} : ['io','lean','tree'].includes(variant) ? {read}
-    : variant === 'search' ? {grep, read} : {glob, grep, read, replace}
+    : ['search','hits'].includes(variant) ? {grep, read} : {glob, grep, read, replace}
   for (const [name, bind] of Object.entries(bindings)) {
     const target = name === 'read' ? g : extras
     target[name] = bind(false)
-    if (variant !== 'core') target[name + '_text'] = bind(true)
+    if (variant !== 'core' && !(variant === 'hits' && name === 'grep')) target[name + '_text'] = bind(true)
   }
   function report(r) {
     const out = {count:r.count, fileCount:r.fileCount, failed:r.failed}

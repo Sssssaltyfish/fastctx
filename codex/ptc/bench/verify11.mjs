@@ -10,7 +10,7 @@ const tree=[...io,'tree_text'], search=[...tree,'grep','grep_text']
 const prefix='mcp__fastctx__', cwd='C:/fixture', path=cwd+'/a.json'
 const line='- mcp__fastctx: Local-file tools: inspect (max 32 text ranges), search, replace. Bash and background jobs.\n'
 const plain=value=>JSON.parse(JSON.stringify(value))
-for (const [variant,names] of Object.entries({io,complete:[...io,...extra],lean:io,tree,search,deferred:io})){
+for (const [variant,names] of Object.entries({io,complete:[...io,...extra],lean:io,tree,search,deferred:io,hits:[...io,'grep']})){
   const body={input:[{role:'developer',content:[{text:line+guideFor(variant)}]}]}
   assert.deepEqual(strip(body,variant,true).names,names)
   assert.equal(body.input[0].content[0].text,guideFor(variant))
@@ -54,7 +54,12 @@ for (const [variant,names] of Object.entries({io,complete:[...io,...extra],lean:
   if(helpers.grep){
     await g.read(await helpers.grep('1'),{before:2,after:1})
     assert.deepEqual(calls.pop()[1],{select:[{path:'a.json',line:1}],before:2,after:1,readable:false})
-    await helpers.grep_text('1',{maxTokens:64})
+    if(variant==='hits'){
+      assert.equal(helpers.grep_text,undefined)
+      await g.read_text(await g.grep('1',{glob:'**/*.go'}),{before:1,after:2,maxTokens:64})
+      assert.deepEqual(calls.at(-2)[1].glob,['**/*.go'])
+      assert.deepEqual(calls.at(-1)[1].select,[{path:'a.json',line:1}])
+    }else await helpers.grep_text('1',{maxTokens:64})
     assert.equal(calls.pop()[1].max_tokens,64)
   }
   if(helpers.jq){

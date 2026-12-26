@@ -3,14 +3,16 @@ import {spawn,spawnSync} from 'node:child_process'
 import {join,basename,dirname} from 'node:path'
 const variant=process.argv.find(v=>v.startsWith('--case='))?.slice(7)
 const suite=process.argv.find(v=>v.startsWith('--suite='))?.slice(8)??'ledger'
-const eleventh=process.env.PTC_STUDY==='11'
-const tenth=eleventh||process.env.PTC_STUDY==='10'
+const twelfth=process.env.PTC_STUDY==='12'
+const eleventh=process.env.PTC_STUDY==='11'||(twelfth&&['cache','singleton','criteria'].includes(suite))
+const tenth=twelfth||eleventh||process.env.PTC_STUDY==='10'
 const ordinary=tenth
 const ninth=tenth||process.env.PTC_STUDY==='9'
 const isolated=ninth||process.env.PTC_STUDY==='8'
 const library=suite==='clearing'
 assert.ok((eleventh?['cache','singleton','criteria']:['ledger','routes','trace','audit','large','search','parcel','clearing','cohort']).includes(suite))
-if(eleventh)assert.ok(['none','pre','lean','tree','search','deferred','complete'].includes(variant))
+if(twelfth)assert.ok(['none','pre','io','lean','hits','deferred'].includes(variant)&&['cache','singleton','criteria','parcel','cohort','clearing'].includes(suite))
+else if(eleventh)assert.ok(['none','pre','lean','tree','search','deferred','complete'].includes(variant))
 else if(tenth)assert.ok(['none','pre','run','shell','io','complete'].includes(variant)&&['clearing','cohort','parcel'].includes(suite))
 else if(ninth)assert.ok(['none','pre','batchread','overview'].includes(variant))
 else if(isolated)assert.ok(['none','pre','fastshell','batchread'].includes(variant))
@@ -32,7 +34,7 @@ let timingStep=0
 if(timing)assert.ok(!catalog&&suite==='trace'&&variant==='jq')
 if(shellProbe)assert.ok(!catalog&&!timing&&suite==='trace'&&variant==='bash')
 if(catalog||shellProbe)process.env.CPA_API_KEY='local-probe-only'
-const root=mkdtempSync(join(process.cwd(),eleventh?'trial11-':tenth?'trial10-':ninth?'trial9-':isolated?'trial8-':'trial3-'+suite+'-'+variant+'-')),home=join(root,'user'),profile=join(home,'.codex'),cwd=join(root,eleventh?'navidrome':'storefront')
+const root=mkdtempSync(join(process.cwd(),twelfth?'trial12-':eleventh?'trial11-':tenth?'trial10-':ninth?'trial9-':isolated?'trial8-':'trial3-'+suite+'-'+variant+'-')),home=join(root,'user'),profile=join(home,'.codex'),cwd=join(root,eleventh?'navidrome':'storefront')
 const tmp={HOME:home,USERPROFILE:home,LOCALAPPDATA:join(home,'local'),APPDATA:join(home,'roaming'),CODEX_HOME:profile,FASTCTX_TEST_BUILD_ID:randomUUID().slice(0,12),FASTCTX_TEST_RUNTIME_IDLE_MS:'1000',FASTCTX_LAZY_SHARED:'1'}
 import {proxy,prelude} from '../proxy.mjs'
 const cli=join(process.env.USERPROFILE,'.cargo','bin',ordinary?'codex.exe':'openai-codex.exe').replaceAll('\\','/')
@@ -226,7 +228,7 @@ createInterface({input:server.stdout}).on('line',line=>{
   if(['custom_tool_call','function_call'].includes(a.type))trace('call',{id:a.call_id,name:a.name,ns:a.namespace,code:a.input??a.arguments})
   if(['custom_tool_call_output','function_call_output'].includes(a.type)){
    const body=typeof a.output==='string'?a.output:(Array.isArray(a.output)?a.output:[]).map(b=>b.type==='input_text'?b.text:'').join('')
-   trace('output',{id:a.call_id,bytes:Buffer.byteLength(body),body:body.slice(0,20000)})
+   trace('output',{id:a.call_id,bytes:Buffer.byteLength(body),body:twelfth?body:body.slice(0,20000)})
   }
  }
  if(m.method==='turn/completed'&&p.threadId===threadId){completed=p.turn.status==='completed';log('turn',p.turn.status,p.turn.error?.message?.slice(0,300));done?.()}

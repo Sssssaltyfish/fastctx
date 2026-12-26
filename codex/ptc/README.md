@@ -476,4 +476,69 @@ callerSites and migrated track old and new call patterns in reference caller
 files. They measure implementation scope separately from hidden test results.
 The native sandbox can restrict writes to the external Go cache, and the MCP
 process can use a separate Go environment. Keep these retries in the totals.
+
+### Study 12 · structured grep and per-request accounting
+
+Use the standard study 11 login and binaries. The `io` and `lean` arms
+expose the same five functions. Their guide wording, argument types and
+declaration order differ. The `hits` arm adds a single global to lean,
+`grep(pattern,{path,glob})`, with Hit and Hit[] inputs to read/read_text.
+Its public surface excludes grep_text and the deferred helpers. The
+`deferred` arm is unchanged. The remaining controls are none and pre.
+
+For a new run, prepare the three Pro instances as in study 11, then use
+the following in a new results directory. Each block includes three
+multi-turn tasks and three Go tasks. Alternate task and arm order to
+reduce bias from machine load.
+
+```powershell
+$env:PTC_STUDY = '12'
+$arms = 'none','io','hits','pre','lean','deferred'
+node "$bench/verify11.mjs"
+node "$bench/replay11.mjs" --hits
+$jobs = foreach ($i in 0..5) {
+  "parcel-$($arms[$i])"
+  "cohort-$($arms[($i+2)%6])"
+  "clearing-$($arms[($i+4)%6])"
+}
+$goJobs = foreach ($i in 0..5) {
+  "singleton-$($arms[$i])"
+  "cache-$($arms[($i+2)%6])"
+  "criteria-$($arms[($i+4)%6])"
+}
+node "$bench/batch.mjs" s1 @jobs @goJobs
+node "$bench/stats12.mjs" --fresh
+```
+
+The original extension reused the existing study 11 Navidrome runs for
+none, pre, lean and deferred. Only the following six Go sessions needed
+to be added to the 18 new multi-turn sessions. Use the default analysis
+in a folder containing the completed study 10 and 11 logs and checkouts.
+
+```powershell
+node "$bench/batch.mjs" s1 @jobs singleton-hits cache-io criteria-hits cache-hits singleton-io criteria-io
+node "$bench/stats12.mjs"
+```
+
+Use `--history` for a separate historical report before the extension.
+Each mode checks one completion per selected task and arm in block s1,
+including s1rN retries. The result files include a Markdown report,
+steps, sessions, actions, summary and interruptions CSVs and an aggregate
+JSON file. Compare the repeated study 10 and 12 tasks independently of
+the paired total. A single run per cell cannot estimate a stable ranking.
+
+Usage includes the CLI's main thread. Each turn must have one usage update
+per recorded function call and a final answer. The script checks ordering,
+totals, experiment guides, repository trees and return byte lengths. Step
+categories describe the newly generated action, so a tool result will
+normally enter the *following* request. Mixed cells are classified by
+source heuristics. Empty waits must return only pending status with no
+payload or completed process. The price of a wait is the entire request
+that produced the poll. Dropping a wait can change later requests.
+
+Tokenize the full captured return text, including status headers, once
+per call with o200k_base. Its hypothetical first-input price and the
+source's output price overlap main usage. They are diagnostic and must
+never be added to the total. Reuse the same rates and cache accounting
+for every comparison.
 The rates from study 10 serve only to normalize usage for comparison.

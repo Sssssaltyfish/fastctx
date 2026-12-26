@@ -8,7 +8,7 @@ export function prelude(cwd, variant='full') {
   if(['neutral','short','named','compact'].includes(variant))return prelude(cwd,'jq')
   if(variant==='bash')return prelude(cwd,'jq')+'\n;'+readFileSync(new URL('./bash.js',import.meta.url),'utf8')
   if(variant==='rg')return prelude(cwd,'jq')+'\n;globalThis.rg=globalThis.grep; globalThis.rg_text=globalThis.grep_text; delete globalThis.grep; delete globalThis.grep_text;\n'
-  if (!['core','text','full','rules','write','edit','jq','fastshell','overview','run','shell','io','complete','lean','tree','search','deferred'].includes(variant)) throw Error('unknown PTC variant')
+  if (!['core','text','full','rules','write','edit','jq','fastshell','overview','run','shell','io','complete','lean','tree','search','deferred','hits'].includes(variant)) throw Error('unknown PTC variant')
   const source=readFileSync(new URL('./prelude.js',import.meta.url),'utf8')
     .replace('/*ROOT*/""',()=>JSON.stringify(cwd.replaceAll('\\','/')))
     .replace('/*VARIANT*/"full"',JSON.stringify(variant))

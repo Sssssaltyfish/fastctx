@@ -39,8 +39,14 @@ try{
   const tools={}
   for(const name of ['run','glob','inspect_local_file','grep','replace'])
     tools['mcp__fastctx__'+name]=args=>rpc('tools/call',{name,arguments:args})
-  const emitted=[],g={tools,ALL_TOOLS:Object.keys(tools).map(name=>({name})),text:s=>emitted.push(s)}
-  runInNewContext(prelude(cwd,'search'),g)
+  const emitted=[]
+  function context(variant){
+    const g={tools:{...tools},ALL_TOOLS:Object.keys(tools).map(name=>({name})),text:s=>emitted.push(s)}
+    runInNewContext(prelude(cwd,variant),g)
+    return g
+  }
+  const g=context('search')
+  const short=process.argv.includes('--hits')?context('hits'):null
   const rows=[]
   for(const [path,expected] of [['core',1],['utils/singleton',6],['server',1]]){
     const pattern='singleton.Get'
@@ -49,6 +55,18 @@ try{
     assert.equal(raw.exitCode,0,raw.stderr)
     const hits=await g.grep(pattern,{path})
     assert.equal(hits.length,expected)
+    if(short){
+      assert.equal(short.grep_text,undefined)
+      const matches=await short.grep(pattern,{path,glob:'**/*.go'})
+      assert.deepEqual(JSON.parse(JSON.stringify(matches)),JSON.parse(JSON.stringify(hits)))
+      const windows=await short.read(matches,{before:1,after:3})
+      assert.ok(windows.length&&windows.every(row=>!row.revision))
+      for(const hit of matches)assert.ok(windows.some(w=>w.path===hit.path&&w.text.includes(hit.text)))
+      emitted.length=0
+      await short.read_text(matches,{before:1,after:3,maxTokens:800})
+      assert.ok(emitted.join('').includes(pattern))
+      console.log('hits',path,matches.length,'windows',windows.length)
+    }
     const norm=s=>s.replaceAll('\\','/')
     assert.deepEqual(Array.from(hits,h=>norm(h.path)+':'+h.line+':'+h.text).sort(),raw.stdout.trimEnd().split(/\r?\n/).map(norm).sort())
     for(const code of ['await run_text("'+rg+'")','await grep_text("'+pattern+'",{path:"'+path+'"})']){
