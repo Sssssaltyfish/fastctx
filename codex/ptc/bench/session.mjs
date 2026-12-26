@@ -5,20 +5,22 @@ const variant=process.argv.find(v=>v.startsWith('--case='))?.slice(7)
 const suite=process.argv.find(v=>v.startsWith('--suite='))?.slice(8)??'ledger'
 const twelfth=process.env.PTC_STUDY==='12'
 const eleventh=process.env.PTC_STUDY==='11'||(twelfth&&['cache','singleton','criteria'].includes(suite))
-const tenth=twelfth||eleventh||process.env.PTC_STUDY==='10'
+const fourteen=process.env.PTC_STUDY==='14'
+const tenth=fourteen||twelfth||eleventh||process.env.PTC_STUDY==='10'
 const ordinary=tenth
 const ninth=tenth||process.env.PTC_STUDY==='9'
 const isolated=ninth||process.env.PTC_STUDY==='8'
 const library=suite==='clearing'
-assert.ok((eleventh?['cache','singleton','criteria']:['ledger','routes','trace','audit','large','search','parcel','clearing','cohort']).includes(suite))
-if(twelfth)assert.ok(['none','pre','io','lean','hits','deferred'].includes(variant)&&['cache','singleton','criteria','parcel','cohort','clearing'].includes(suite))
+if(!fourteen)assert.ok((eleventh?['cache','singleton','criteria']:['ledger','routes','trace','audit','large','search','parcel','clearing','cohort']).includes(suite))
+if(fourteen)assert.ok(['none','pre','lean','collect','progress','eta','parallel'].includes(variant)&&['scheme','sqlglot','flows','wake','overlap'].includes(suite))
+else if(twelfth)assert.ok(['none','pre','io','lean','hits','deferred'].includes(variant)&&['cache','singleton','criteria','parcel','cohort','clearing'].includes(suite))
 else if(eleventh)assert.ok(['none','pre','lean','tree','search','deferred','complete'].includes(variant))
 else if(tenth)assert.ok(['none','pre','run','shell','io','complete'].includes(variant)&&['clearing','cohort','parcel'].includes(suite))
 else if(ninth)assert.ok(['none','pre','batchread','overview'].includes(variant))
 else if(isolated)assert.ok(['none','pre','fastshell','batchread'].includes(variant))
 if(suite==='parcel'||variant==='batchread')assert.ok(isolated,'requires study 8 or later')
 if(library||suite==='cohort'||variant==='overview')assert.ok(ninth,'requires study 9')
-const {fixture,tasks,check,extraCheck,setup,oracle}=eleventh?(await import('./pro11.mjs')).instance(suite):await import('./'+suite+'.mjs')
+const {fixture,tasks,check,extraCheck,setup,oracle}=fourteen?{}:eleventh?(await import('./pro11.mjs')).instance(suite):await import('./'+suite+'.mjs')
 import {fileURLToPath} from 'node:url'
 import {createInterface} from 'node:readline'
 import {randomUUID} from 'node:crypto'
@@ -34,7 +36,7 @@ let timingStep=0
 if(timing)assert.ok(!catalog&&suite==='trace'&&variant==='jq')
 if(shellProbe)assert.ok(!catalog&&!timing&&suite==='trace'&&variant==='bash')
 if(catalog||shellProbe)process.env.CPA_API_KEY='local-probe-only'
-const root=mkdtempSync(join(process.cwd(),twelfth?'trial12-':eleventh?'trial11-':tenth?'trial10-':ninth?'trial9-':isolated?'trial8-':'trial3-'+suite+'-'+variant+'-')),home=join(root,'user'),profile=join(home,'.codex'),cwd=join(root,eleventh?'navidrome':'storefront')
+const root=mkdtempSync(join(process.cwd(),fourteen?'trial14-':twelfth?'trial12-':eleventh?'trial11-':tenth?'trial10-':ninth?'trial9-':isolated?'trial8-':'trial3-'+suite+'-'+variant+'-')),home=join(root,'user'),profile=join(home,'.codex'),cwd=join(root,fourteen?'project':eleventh?'navidrome':'storefront')
 const tmp={HOME:home,USERPROFILE:home,LOCALAPPDATA:join(home,'local'),APPDATA:join(home,'roaming'),CODEX_HOME:profile,FASTCTX_TEST_BUILD_ID:randomUUID().slice(0,12),FASTCTX_TEST_RUNTIME_IDLE_MS:'1000',FASTCTX_LAZY_SHARED:'1'}
 import {proxy,prelude} from '../proxy.mjs'
 const cli=join(process.env.USERPROFILE,'.cargo','bin',ordinary?'codex.exe':'openai-codex.exe').replaceAll('\\','/')
@@ -49,19 +51,22 @@ if(pre)assert.ok(existsSync(exe),'missing FastCtx binary')
 if(pre&&!['pre','old'].includes(variant))tmp.FASTCTX_PTC='1'
 tmp.FASTCTX_BASH='C:/Program Files/Git/bin/bash.exe'
 if(fastshell||variant==='bash')assert.ok(existsSync(tmp.FASTCTX_BASH),'Git Bash not installed')
-const task=tasks[0]
-console.log(basename(root),task)
-for(const dir of [profile,join(home,'.fastctx'),tmp.LOCALAPPDATA,tmp.APPDATA,cwd,...(eleventh?[]:[join(cwd,'src'),join(cwd,'test')])])mkdirSync(dir,{recursive:true})
+console.log(basename(root),fourteen?suite:tasks[0])
+for(const dir of [profile,join(home,'.fastctx'),tmp.LOCALAPPDATA,tmp.APPDATA,cwd,...(eleventh||fourteen?[]:[join(cwd,'src'),join(cwd,'test')])])mkdirSync(dir,{recursive:true})
+const data=fourteen?await (await import('./study14.mjs')).prepare(suite,cwd):null
+const prompts=fourteen?[data.prompt]:tasks
 const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/CODEX|HAPI|CHATGPT|OPENAI|KEY|TOKEN|SECRET|AUTH|PASSWORD|BROWSER_USE|FASTCTX/i.test(k)))
 env.PATH=[process.execPath.slice(0,process.execPath.lastIndexOf('\\')),...Object.entries(env).filter(([k])=>k.toLowerCase()==='path').map(([,v])=>v)].join(';')
 delete env.Path
+if(fourteen&&data.python)env.PATH=data.python+';'+env.PATH
 function sync(command,args,overrides={}){
  const p=spawnSync(command,args,{encoding:'utf8',cwd,env,windowsHide:true,...overrides})
  if(p.status!==0)throw Error([p.error,p.status,p.stderr?.slice(-600),p.stdout?.slice(-350)].join(' '))
  return p.stdout
 }
-const guide=guideFor(variant)
-const files=eleventh?{}:fixture(isolated?'':guide)
+const bounded=fourteen&&process.env.PTC14_LIMITS!=='0'
+const guide=guideFor(variant,bounded)
+const files=eleventh||fourteen?{}:fixture(isolated?'':guide)
 if(isolated)delete files['AGENTS.md']
 for(const [name,data] of Object.entries(files)){
  mkdirSync(dirname(join(cwd,name)),{recursive:true})
@@ -69,13 +74,13 @@ for(const [name,data] of Object.entries(files)){
 }
 if(setup)await setup(cwd)
 const git=(...args)=>sync('git',['-c','core.autocrlf=false',...args])
-if(!eleventh){git('init','-q');git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','Initial checkout')}
+if(!eleventh&&(!fourteen||!existsSync(join(cwd,'.git')))){git('init','-q');git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-qm','Initial checkout')}
 function validate(stage,orig='[]'){
  const script='await ('+check.toString()+')('+stage+(extraCheck?','+extraCheck.toString():'')+')'
  return JSON.parse(sync(process.execPath,['--input-type=module','-e',script,orig]))
 }
-const original=eleventh?null:JSON.stringify(oracle?oracle():validate(0))
-if(!eleventh){
+const original=eleventh||fourteen?null:JSON.stringify(oracle?oracle():validate(0))
+if(!eleventh&&!fourteen){
 console.log('before',validate(tasks.length,original))
 console.log('baseline',sync(process.execPath,['--test']).split('\n').filter(l=>/pass|fail/.test(l)))
 }
@@ -169,8 +174,10 @@ for (const file of ordinary?['config.toml']:['openai-codex.config.toml','config.
 const probe=sync(cli,['-c','windows.sandbox=mxc','sandbox','--include-managed-config','--permission-profile',':workspace','--','cmd.exe','/d','/c','echo','MXC_OK'],{timeout:90000,env:{...env,...(ordinary?{}:{CPA_API_KEY:process.env.CPA_API_KEY}),USERPROFILE:process.env.USERPROFILE,HOME:process.env.USERPROFILE,LOCALAPPDATA:process.env.LOCALAPPDATA,APPDATA:process.env.APPDATA}})
 assert.equal(probe.trim(),'MXC_OK')
 log('probe','mxc')
-const source=!pre?'':['pre','old'].includes(variant)?readFileSync(new URL(variant+'.js',import.meta.url),'utf8'):prelude(cwd,variant)
-const bridge=pre?await proxy(host,env,cwd,log,source):null
+const observe=fourteen&&['collect','progress','eta','parallel'].includes(variant)
+const source=!pre?'':['pre','old'].includes(variant)?readFileSync(new URL(variant+'.js',import.meta.url),'utf8'):prelude(cwd,observe?'lean':variant,{bounded})
+if(fourteen)log('limits',bounded)
+const bridge=pre?await proxy(host,env,cwd,log,source,observe?{mode:variant==='parallel'?'collect':variant,samples:data.samples}:null):null
 log('setup',cli,profile,lab)
 const params=['app-server','--listen','stdio://','--log-dir',join(root,'log'),'-c','windows.sandbox=mxc']
 if(pre)params.push('--code-mode-host',bridge.url)
@@ -189,6 +196,11 @@ if(upstream){
    settings['mcp_servers.fastctx.tool_timeout_sec']=300
  }
  for(const [k,v] of Object.entries({...tmp,FASTCTX_STRUCTURED:'1'}))settings['mcp_servers.fastctx.env.'+k]=v
+}
+if(fourteen){
+ settings.approval_policy='never'
+ if(variant==='parallel')settings['mcp_servers.fastctx.supports_parallel_tool_calls']=true
+ if(pre)for(const k of ['replace',...(fastshell?['run']:[])])settings['mcp_servers.fastctx.tools.'+k+'.approval_mode']='approve'
 }
 if(library)Object.assign(settings,{
  'mcp_servers.bulletins.command':process.execPath,
@@ -228,12 +240,20 @@ createInterface({input:server.stdout}).on('line',line=>{
   if(['custom_tool_call','function_call'].includes(a.type))trace('call',{id:a.call_id,name:a.name,ns:a.namespace,code:a.input??a.arguments})
   if(['custom_tool_call_output','function_call_output'].includes(a.type)){
    const body=typeof a.output==='string'?a.output:(Array.isArray(a.output)?a.output:[]).map(b=>b.type==='input_text'?b.text:'').join('')
-   trace('output',{id:a.call_id,bytes:Buffer.byteLength(body),body:twelfth?body:body.slice(0,20000)})
+   trace('output',{id:a.call_id,bytes:Buffer.byteLength(body),body:twelfth||fourteen?body:body.slice(0,20000)})
+  }
+  if(fourteen&&a.type==='message'&&a.role==='developer')for(const b of a.content??[]){
+    const state=b.text?.match(/<command_sessions>[\s\S]*?<\/command_sessions>/)
+    if(state)log('commandSessions',state[0].slice(0,600))
   }
  }
  if(m.method==='turn/completed'&&p.threadId===threadId){completed=p.turn.status==='completed';log('turn',p.turn.status,p.turn.error?.message?.slice(0,300));done?.()}
  if(m.method==='item/started'||m.method==='item/completed'){
   const a=p.item
+  if(observe&&p.threadId===threadId&&a.type==='commandExecution'&&a.processId!=null){
+    bridge.command(a.processId,m.method==='item/completed')
+    log('nativeState',a.processId,m.method)
+  }
   if(a.type==='mcpToolCall'&&((a.server==='fastctx'&&(a.tool==='replace'||(fastshell&&a.tool==='run')))||a.server==='bulletins')){
    if(m.method==='item/started')pendingReview.add(a.id)
    else pendingReview.delete(a.id)
@@ -253,6 +273,11 @@ try{
  const effective=await rpc('config/read',{cwd,includeLayers:false})
  assert.equal(effective.config.windows?.sandbox,'mxc','Refusing to run outside MXC')
  log('sandbox',effective.config.windows.sandbox)
+ if(fourteen&&pre){
+   const parallel=effective.config.mcp_servers?.fastctx?.supports_parallel_tool_calls===true
+   log('parallel',parallel)
+   assert.equal(parallel,variant==='parallel')
+ }
  const servers=(await rpc('mcpServerStatus/list',{})).data
  const tools=servers.find(x=>x.name==='fastctx')
  if(library){
@@ -271,14 +296,15 @@ log('auth',account.account?.type)
 log('loginRequired',account.requiresOpenaiAuth)
  if(ordinary)assert.equal(account.account?.type,'chatgpt','expected existing CLI ChatGPT login')
  const model=ordinary?'gpt-6.3-astra':'openai/gpt-6.3-astra',modelProvider=ordinary?'openai':'cpa'
- const t=await rpc('thread/start',{cwd,...(isolated&&guide?{developerInstructions:guide}:{}),model,modelProvider,approvalPolicy:'on-request',approvalsReviewer:'auto_review',sandbox:'workspace-write',ephemeral:true,experimentalRawEvents:true})
+ const t=await rpc('thread/start',{cwd,...(isolated&&guide?{developerInstructions:guide}:{}),model,modelProvider,...(fourteen?{approvalPolicy:'never'}:{approvalPolicy:'on-request',approvalsReviewer:'auto_review'}),sandbox:'workspace-write',ephemeral:true,experimentalRawEvents:true})
+ if(fourteen)assert.equal(t.approvalPolicy,'never')
  log('provider',t.modelProvider);assert.equal(t.modelProvider,modelProvider);assert.equal(t.sandbox.type,'workspaceWrite')
  threadId=t.thread.id
  log('ready',t.model,t.sandbox?.type,t.approvalPolicy,t.approvalsReviewer,t.instructionSources)
  if(isolated)assert.deepEqual(t.instructionSources??[],[],'unexpected inherited instructions')
  else if(pre||upstream)assert.ok(t.instructionSources.some(s=>s.toLowerCase().includes(basename(root).toLowerCase())),'missing repository instructions')
  if(process.argv.includes('--setup')){local?.close();server.stdin.end();setTimeout(()=>server.kill(),3500).unref();await new Promise(r=>server.on('exit',r));process.exit(0)}
-for(const [i,task] of tasks.entries()){completed=false;turnId=undefined;log('stage',i+1)
+for(const [i,task] of prompts.entries()){completed=false;turnId=undefined;log('stage',i+1)
  const ended=new Promise(r=>done=r)
   await rpc('turn/start',{threadId:t.thread.id,input:[{type:'text',text:shellProbe?'Check the shell version and exit status.':timing?'Time independent read-only commands and search.':task}],effort:'medium'})
  await ended
@@ -292,7 +318,8 @@ for(const [i,task] of tasks.entries()){completed=false;turnId=undefined;log('sta
   if(timing){assert.equal(timingStep,7);break}
   if(shellProbe){assert.equal(timingStep,5);break}
 
- if(eleventh)log('verification',i+1,check(cwd))
+ if(fourteen)log('verification',i+1,await data.grade14(cwd))
+ else if(eleventh)log('verification',i+1,check(cwd))
  else{
  try{log('verification',i+1,validate(i+1,original))}catch(e){log('verificationError',e.message)}
  try{log('tests',sync(process.execPath,['--test']).split('\n').filter(l=>/pass|fail/.test(l)))}catch(e){log('testError',e.message)}

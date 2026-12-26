@@ -176,6 +176,9 @@
     if (['overview','complete','tree','search','deferred'].includes(variant))
       extras.tree_text = (path,{maxTokens}={}) => call('glob',{pattern:['**/*'],path,tree:true,...budget(true,maxTokens)},true)
     const run = print => async (command, {cwd, timeoutMs, encoding, ...extra} = {}) => {
+      if (/*BOUNDED*/false && timeoutMs != null &&
+          (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 240000))
+        throw RangeError('timeoutMs must be an integer in 1..240000')
       let max_tokens
       if (overview && print && Object.hasOwn(extra,'maxTokens')) {
         max_tokens = extra.maxTokens

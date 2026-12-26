@@ -54,7 +54,12 @@ function ablationGuide(variant){
   if(files)parts.push('// read_text also accepts cursor?:{index:number,line?:number,round?:number}.')
   return [...parts,'```',''].join('\n')
 }
-export function guideFor(variant){
+export function guideFor(variant,bounded=false){
+  if(variant==='parallel')return guideFor('collect',bounded)
+  if(bounded&&['lean','collect','progress','eta'].includes(variant))
+    return guideFor(variant).replace('// Git Bash','// Git Bash. timeoutMs 1..240000, default 120000.')
+  if(['collect','progress','eta'].includes(variant))return leanGuide('lean')+
+    'Yielded cells: small final outputs arrive with the next exec/wait result. If idle, wait returns early on completion. tools.ready(session_id:number):boolean|null checks native exit at cell start.\n'
   if(study11.includes(variant))return leanGuide(variant)
   if(ablations.includes(variant))return ablationGuide(variant)
   if(variant==='overview')return guideFor('batchread')

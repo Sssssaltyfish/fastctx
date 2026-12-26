@@ -3,13 +3,15 @@ import {spawn} from 'node:child_process'
 import {Duplex} from 'node:stream'
 import {once} from 'node:events'
 import {readFileSync} from 'node:fs'
-export function prelude(cwd, variant='full') {
+import {observationBridge} from './observation.mjs'
+export function prelude(cwd, variant='full', {bounded=false}={}) {
   if(variant==='batchread')return prelude(cwd,'fastshell')
   if(['neutral','short','named','compact'].includes(variant))return prelude(cwd,'jq')
   if(variant==='bash')return prelude(cwd,'jq')+'\n;'+readFileSync(new URL('./bash.js',import.meta.url),'utf8')
   if(variant==='rg')return prelude(cwd,'jq')+'\n;globalThis.rg=globalThis.grep; globalThis.rg_text=globalThis.grep_text; delete globalThis.grep; delete globalThis.grep_text;\n'
   if (!['core','text','full','rules','write','edit','jq','fastshell','overview','run','shell','io','complete','lean','tree','search','deferred','hits'].includes(variant)) throw Error('unknown PTC variant')
   const source=readFileSync(new URL('./prelude.js',import.meta.url),'utf8')
+    .replace('/*BOUNDED*/false',JSON.stringify(bounded))
     .replace('/*ROOT*/""',()=>JSON.stringify(cwd.replaceAll('\\','/')))
     .replace('/*VARIANT*/"full"',JSON.stringify(variant))
   if (!['jq','fastshell','overview','complete','deferred'].includes(variant)) return source
@@ -54,32 +56,47 @@ export function patch(frame,log,source) {
   }
   throw Error('ExecuteRequest.source absent')
 }
-export async function proxy(host,env,cwd,log,source=prelude(cwd)){
+export async function proxy(host,env,cwd,log,source=prelude(cwd),options=null){
   const proc=spawn(host,['--listen','grpc+stdio://'],{env,cwd,windowsHide:true,stdio:['pipe','pipe','inherit']})
   const io=Duplex.from({readable:proc.stdout,writable:proc.stdin})
   const up=http2.connect('http://localhost',{createConnection:()=>io})
   up.on('error',e=>log('hostError',e.message))
   const server=http2.createServer(), clients=new Set()
+  const bridge=options&&observationBridge(up,log,options)
   server.on('session',s=>{clients.add(s);s.on('close',()=>clients.delete(s));s.on('error',()=>{})})
   server.on('stream',(down,headers)=>{
     const path=headers[':path']
-    const call=up.request(headers)
+    const hooks=bridge?.rpc(path.split('/').at(-1))
+    const call=up.request(hooks?{...headers,'grpc-accept-encoding':'identity'}:headers)
     let trailers
     const fail=e=>{log('proxyError',e.message);down.close(2);call.close(2)}
     call.on('error',fail);down.on('error',()=>call.close())
     down.on('close',()=>call.close())
-    call.on('response',h=>{if(!down.destroyed){down.respond(h,{waitForTrailers:true});call.pipe(down)}})
+    call.on('response',h=>{
+      if(down.destroyed)return
+      down.respond(h,{waitForTrailers:true})
+      if(hooks?.response)call.pipe(hooks.response.on('error',fail)).pipe(down)
+      else call.pipe(down)
+    })
     call.on('trailers',h=>trailers=h)
     down.on('wantTrailers',()=>{if(!down.destroyed)down.sendTrailers(trailers||{})})
     log('rpc',path)
-    if(!path.endsWith('/Execute'))return void down.pipe(call)
+    if(!path.endsWith('/Execute')){
+      if(hooks?.request)down.pipe(hooks.request.on('error',fail)).pipe(call)
+      else down.pipe(call)
+      return
+    }
     const chunks=[]
     down.on('data',x=>chunks.push(x))
-    down.on('end',()=>{try{call.end(patch(Buffer.concat(chunks),log,source))}catch(e){fail(e)}})
+    down.on('end',()=>{try{
+      const input=Buffer.concat(chunks)
+      hooks?.execute(input.subarray(5))
+      call.end(patch(input,log,source+(bridge?.prelude()??'')))
+    }catch(e){fail(e)}})
   })
   server.listen(0,'127.0.0.1')
   await once(server,'listening')
-  return {url:'http://127.0.0.1:'+server.address().port, close(){
+  return {url:'http://127.0.0.1:'+server.address().port, command:bridge?.command, close(){
     server.close();for(const s of clients)s.destroy();up.destroy();proc.kill()
   }}
 }

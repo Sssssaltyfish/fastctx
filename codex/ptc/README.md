@@ -579,3 +579,107 @@ the residual quantiles. Starting at ten seconds, race each synthetic
 timer against the recorded end, ignoring model time and intermediate
 output. Timer counts do not measure stall detection, task speedups or
 token savings.
+
+### Study 14 · deliver completed Code Mode cells on the next result
+
+The opt-in observer in [observation.mjs](./observation.mjs) speaks
+`codex.code_mode.v1` between the CLI and the stock Code Mode host. Each
+benchmark session has its own proxy, workspace, login link and developer
+instructions. The trial uses the ordinary Codex CLI with ChatGPT login,
+`workspace-write` and `approvalPolicy=never`, including an explicit check
+of the effective thread policy. Only the trial FastCtx server is configured
+for non-interactive run and replace. The runner rejects unexpected approval
+requests. This does not change the desktop configuration.
+
+| Arm | Surface |
+| --- | --- |
+| none, pre | No FastCtx, or the original four direct bindings |
+| lean | Same five globals as study 11 |
+| collect | Lean plus automatic cell delivery and a native process readiness snapshot |
+| progress | Collect with changes in the pending subcall or completed count |
+| eta | Progress plus a coarse range when timing history is sufficiently consistent |
+| parallel | Collect with MCP parallel calls enabled for this dedicated test server |
+
+Pass `{mode:'collect'|'progress'|'eta',samples?}` as the last argument of
+`proxy(host,env,cwd,log,source,options)`. Feed the returned bridge's
+`command(processId,done)` from the owning thread's commandExecution events.
+The optional helper `tools.ready(session_id)` reads the latest recorded
+exit state at **cell start** without consuming output. It returns true,
+false or null for an unknown ID. Native process IDs and Code Mode cell
+IDs have different lifetimes. Use `write_stdin` for native output.
+
+A yielded cell can keep filtering, joining and storing nested results.
+The observer only carries what the cell printed and its terminal status.
+At the next Execute or Wait response it checks other yielded cells with
+no tracked outstanding callback, using a one-millisecond host Wait. It
+limits each pass to eight probes in parallel and waits at most 25 ms for
+them. A late probe remains available for a later boundary. An explicit
+wait owns its cell. A long wait can return as soon as the result arrives.
+There is no extra model request or wakeup after a turn ends.
+
+Side text has a 2 KiB ceiling and must fit a conservative fraction of the
+remaining output budget. Large or non-text results stay in a session-local
+buffer after host observation. A ready notice directs the model to wait.
+A session keeps the last 64 delivery receipts for late duplicate waits.
+The bridge is experimental. Transport loss can still lose buffered results,
+and a native command launched inside a cell can outlive the cell itself.
+
+For ETA, use successful timings for an exact command and execution scope.
+The last eight observations must include at least five samples, all at
+least five seconds, with a max/min ratio no higher than 1.75. At least
+three must still be in flight at the current elapsed time. Failures clear
+history. A rounded, padded range describes recent observations, not a
+deadline. There is no automatic retry or process termination on expiry.
+The `flows` task alone imports pre-measured timings from its own collector.
+
+#### Fixtures and evaluation
+
+- [Terminal-Bench 2.0, schemelike-metacircular-eval](https://github.com/harbor-framework/terminal-bench-2/tree/2fd12b88aafdd04a52c298e3940bcb189f9766d6/schemelike-metacircular-eval)
+  uses the upstream instructions plus a Windows Python naming note. The
+  runner calls the original verifier function with Windows paths, 32
+  public and 31 hidden programs and five additional self-interpretations.
+- [SWE-rebench, tobymao__sqlglot-4987](https://huggingface.co/datasets/nebius/SWE-rebench/viewer/default/filtered?row=6003)
+  uses the supplied issue plus local test instructions. Run 48 original
+  target and regression tests via unittest in an independent checkout.
+  The local environment uses Python 3.13 and Windows. Neither fixture
+  reproduces the official container or leaderboard setting.
+- `flows` is a controlled overlapping-work exercise with a fixed-delay
+  receipt producer. It asks for a one-second yield and a separate code
+  change. Calibrate five runs before evaluating ETA. `overlap` runs two
+  independent jobs in distinct cells and checks their actual timestamps.
+  The parallel option is server-wide. The warmed probe uses a structured long command and a short display command after a separate warmup. Keep dependent edits sequenced.
+
+Use the study 10 binary paths and counter. The Python fixture expects
+the shared embedded Python installation named in task14b.mjs. From the
+study output folder, with `$bench` set to this directory's bench folder,
+run the following. Keep the archives, results and model traces outside Git.
+
+```powershell
+$env:PTC_STUDY = '14'
+$env:PTC14_PYTHON = (Resolve-Path '../tools/runtimes/python-3.13.15-embed-amd64/python.exe').Path
+node "$bench/task14b.mjs" prepare
+node "$bench/verify14.mjs"
+node "$bench/eta14.mjs" --archive --go
+node "$bench/flows14.mjs"
+$arms = 'none','pre','lean','collect','progress','eta'
+$env:PTC14_LIMITS = '0'
+$jobs = foreach ($task in 'scheme','sqlglot','flows') { foreach ($arm in $arms) { "$task-$arm" } }
+node "$bench/batch.mjs" s1 @jobs
+$env:PTC14_LIMITS = '1'
+$flow = foreach ($arm in $arms) { "flows-$arm" }
+node "$bench/batch.mjs" s2 @flow
+node "$bench/stats14.mjs" '--batch=s1,s2'
+node "$bench/batch.mjs" s3 overlap-none overlap-pre overlap-lean overlap-collect overlap-parallel
+$env:PTC14_WARM = '1'
+node "$bench/batch.mjs" s4 overlap-collect overlap-parallel overlap-lean overlap-pre overlap-none
+node "$bench/stats14.mjs" '--batch=s3,s4' --report=overlap
+```
+
+The legacy s1 declaration omits the timeout bound. The current default
+checks 1..240000 before dispatch and states the bound in the guide.
+The ETA observer also skips invalid timeouts. This last fix prevents an
+early wrong ETA seen in the first s1 trace. The optional offline ETA
+archive check requires the study 13 logs. Run `flows14.mjs` only once
+per results folder. Use `wake-none` to inspect native command state
+changes and `wake-collect` with `PTC14_CHECK_READY=1` to test the
+snapshot helper. Keep these guided diagnostics out of primary comparisons.
