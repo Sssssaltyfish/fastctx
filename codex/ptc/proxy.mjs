@@ -4,6 +4,7 @@ import {Duplex} from 'node:stream'
 import {once} from 'node:events'
 import {readFileSync} from 'node:fs'
 export function prelude(cwd, variant='full') {
+  if(variant==='rg')return prelude(cwd,'jq')+'\n;globalThis.rg=globalThis.grep; globalThis.rg_text=globalThis.grep_text; delete globalThis.grep; delete globalThis.grep_text;\n'
   if (!['core','text','full','rules','write','edit','jq'].includes(variant)) throw Error('unknown PTC variant')
   return readFileSync(new URL('./prelude.js',import.meta.url),'utf8')
     .replace('/*ROOT*/""',()=>JSON.stringify(cwd.replaceAll('\\','/')))

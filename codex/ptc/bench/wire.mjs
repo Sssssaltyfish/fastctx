@@ -2,6 +2,9 @@ import {readFileSync} from 'node:fs'
 import https from 'node:https'
 export function guideFor(variant){
   if(variant==='none') return ''
+  if(variant==='pre')return readFileSync(new URL('pre.md',import.meta.url),'utf8')
+  if(variant==='upstream')return readFileSync('upstream.AGENTS.md','utf8')
+  if(variant==='rg')return guideFor('jq').replaceAll('function grep','function rg')
   if(variant==='old') return readFileSync(new URL('old.md',import.meta.url),'utf8')
   const sections=readFileSync(new URL('../globals.md',import.meta.url),'utf8').split(/<!-- (?:text|full) -->/)
   if(sections.length!==3) throw Error('expected core, text, full declarations')
@@ -18,6 +21,18 @@ export function guideFor(variant){
     (extra.trim()?'\n\n```ts\n'+extra.trim()+'\n```':'')+'\n'
 }
 export function strip(body,variant){
+  if(variant==='pre'){
+    const header=JSON.stringify(body.input.filter(x=>['developer','system','user'].includes(x.role)))
+    if(!header.includes('await glob(pattern')||header.includes('declare function glob(')||!header.includes('mcp__fastctx: Local-file tools: inspect'))throw Error('Unexpected initial prelude visibility')
+    return {variant,legacy:1,removed:0}
+  }
+  if(variant==='upstream'){
+    const header=JSON.stringify([body.tools,body.input.filter(x=>['system','developer'].includes(x.role))])
+    const missing=['mcp__fastctx','inspect_local_file','grep','glob','replace'].filter(x=>!header.includes(x))
+    if(!JSON.stringify(body.input).includes('prefer the FastCtx MCP'))missing.push('guide')
+    if(missing.length||header.includes('declare function glob('))throw Error('Unexpected upstream visibility: '+missing.join(','))
+    return {variant,legacy:4,removed:0}
+  }
   const expected=variant==='none'?0:1
   let removed=0
   for(const item of body.input){
@@ -33,9 +48,10 @@ export function strip(body,variant){
   if(removed!==expected)throw Error('Deferred lines removed '+removed)
   const header=JSON.stringify(body.input.filter(x=>['developer','system','user'].includes(x.role)))
   const visible=name=>header.includes('declare function '+name+'(')
-  const extended=['rules','write','edit','jq'].includes(variant)
+  const extended=['rules','write','edit','jq','rg'].includes(variant)
   if(visible('glob')!==!!expected||visible('read_text')!==(extended||['text','full'].includes(variant))||visible('run_text')!==(extended||variant==='full')||
-    visible('write')!==['write','jq'].includes(variant)||visible('edit')!==(variant==='edit')||visible('jq')!==(variant==='jq'))throw Error('Incorrect instructions for '+variant)
+    visible('write')!==['write','jq','rg'].includes(variant)||visible('edit')!==(variant==='edit')||visible('jq')!==['jq','rg'].includes(variant)||
+    visible('rg')!==(variant==='rg')||visible('grep')!==(!!expected&&variant!=='rg'))throw Error('Incorrect instructions for '+variant)
   return {removed,legacy:0,variant}
 }
 // Observe only usage on the terminal SSE event, leaving all response bytes intact.
@@ -73,7 +89,7 @@ export function forward(body,url,key,res,log,attempt=0){
         return
       }
     }
-    if(r.statusCode===200&&process.env.PTC_STUDY==='4')watchUsage(r,log)
+    if(r.statusCode===200&&['4','5'].includes(process.env.PTC_STUDY))watchUsage(r,log)
     res.writeHead(r.statusCode,{'Content-Type':r.headers['content-type']??'text/event-stream'})
     r.on('error',()=>res.destroy())
     r.pipe(res)

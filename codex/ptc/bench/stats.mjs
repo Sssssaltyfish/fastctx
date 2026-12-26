@@ -5,15 +5,23 @@ import {guideFor} from './wire.mjs'
 const read=f=>readFileSync(f,'utf8')
 const rows=f=>existsSync(f)?read(f).trim().split('\n').filter(Boolean).map(s=>JSON.parse(s)):[]
 const progress=process.argv.includes('--progress')
-const fourth=process.argv.includes('--study4')
+const fifth=process.argv.includes('--study5'), fourth=fifth||process.argv.includes('--study4')
 const variants=['none','old','core','text','full']
 const expected={trace:[4],ledger:[38,49],routes:[50,72]}
 const arms={audit:['none','write','jq'],routes:['write','edit','jq'],ledger:['rules','write'],trace:['write']}
 if(fourth)expected.audit=[5]
+if(fifth){
+  for(const s of ['audit','trace','ledger','routes','large','search'])arms[s]=['none','upstream','pre','jq']
+  arms.large.push('write')
+  arms.search.push('rg')
+  arms.trace.push('rg')
+  expected.search=[5]
+  expected.large=[5]
+}
 const all=[],failed=[]
 const count=(a,k)=>a.reduce((n,r)=>n+r[k],0)
 for(const log of readdirSync('.')){
-  const tag=log.match(fourth?/^ptc4-([a-z0-9]+)-(trace|routes|ledger|audit)-(none|rules|write|edit|jq)\.log$/:/^ptc3-([a-z0-9]+)-(trace|routes|ledger)-(none|old|core|text|full)\.log$/)
+  const tag=log.match(fifth?/^ptc5-([a-z0-9]+)-(trace|routes|ledger|audit|large|search)-(none|pre|upstream|jq|write|rg)\.log$/:fourth?/^ptc4-([a-z0-9]+)-(trace|routes|ledger|audit)-(none|rules|write|edit|jq)\.log$/:/^ptc3-([a-z0-9]+)-(trace|routes|ledger)-(none|old|core|text|full)\.log$/)
   if(!tag)continue
   const [,block,suite,variant]=tag
   const folder=read(log).split(/\s/)[0]
@@ -28,7 +36,7 @@ for(const log of readdirSync('.')){
   const finished=turns.length===expected[suite].length && turns.every(t=>t[2]==='completed') && by('exit').at(-1)?.[2]===0
   if(!finished){
     if(progress||by('exit').length)console.log(block,suite,variant,'incomplete',last?.[1],by('upstream').at(-1)?.[2],u.length,by('backoff').length,usd)
-    if(!progress)assert.ok(by('exit').length,'pending '+log)
+    if(!progress)assert.ok(by('exit').length||(fifth&&u.length===0&&read(log).includes(' ETIMEDOUT')),'pending '+log)
     failed.push({block,suite,variant,usd,requests:u.length,http:by('upstream').at(-1)?.[2]??0})
     continue
   }
@@ -47,7 +55,8 @@ for(const log of readdirSync('.')){
   const wire=by('wire')
   assert.equal(by('wireFailure').length,0)
   assert.equal(by('upstream').filter(e=>e[2]===200).length,u.length,folder)
-  assert.ok(wire.length&&wire.every(e=>e[2].variant===variant&&e[2].legacy===0))
+  assert.ok(wire.length&&wire.every(e=>e[2].variant===variant&&e[2].legacy===(variant==='upstream'?4:variant==='pre'?1:0)))
+  if(variant==='upstream')assert.equal(by('upstreamVersion')[0][2],'fastctx 0.2.6')
   for(const k of ['inputTokens','cachedInputTokens','cacheWriteInputTokens','outputTokens'])
     assert.equal(u.reduce((s,e)=>s+e[3][k],0),u.at(-1)[2][k],folder+' '+k)
   assert.ok(u.every(e=>e[3].inputTokens>=e[3].cachedInputTokens+e[3].cacheWriteInputTokens))
@@ -59,7 +68,7 @@ for(const log of readdirSync('.')){
   // The independent review agent can share this Host. Match every main call
   // to its source byte length, leaving reviewer executions out of the count.
   const injected=by('inject').map(e=>e[2])
-  if(variant==='none')assert.equal(injected.length,0)
+  if(variant==='none'||variant==='upstream')assert.equal(injected.length,0)
   else for(const call of exec){
     const index=injected.indexOf(Buffer.byteLength(call.code))
     assert.ok(index>=0,'missing injection '+folder)
@@ -101,6 +110,10 @@ for(const log of readdirSync('.')){
       largest:Math.max(0,...commits.map(e=>e[7].changes.length)),expects:operations.filter(e=>e[7]?.expect!=null).length,
       jqCalls:calls(/(?<![\w.])jq\s*\(/),editCalls:calls(/(?<![\w.])edit\s*\(/),writeCalls:calls(/(?<![\w.])write\s*\(/)})
   }
+  if(fifth)Object.assign(row,{rgCalls:calls(/(?<![\w.])rg(?:_text)?\s*\(/),grepCalls:calls(/(?<![\w.])grep(?:_text)?\s*\(/),
+    parallel:calls(/\bPromise\.(?:all|allSettled|any|race)\s*\(/),
+    http429:by('upstream').filter(e=>e[2]===429).length,backoffSec:by('backoff').reduce((s,e)=>s+e[2],0),
+    mcpMs:count(m,'duration'),mcpKiB:+(count(m,'jsonBytes')/1024).toFixed(2)})
   all.push(row)
   console.log(block,suite,variant,passed?'ok':'FAIL',row.checks,row.usd,row.requests,row.displays,row.patterns,row.runExec,row.scriptErrors)
 }
@@ -109,9 +122,12 @@ for(const suite of Object.keys(expected)){
   const runs=all.filter(r=>r.suite===suite)
   const sizes=(fourth?arms[suite]:variants).map(v=>runs.filter(r=>r.variant===v).length)
   assert.ok(sizes[0]&&sizes.every(n=>n===sizes[0]),suite+' incomplete pairing')
+  if(fifth)for(const v of arms[suite]){
+    assert.deepEqual(runs.filter(r=>r.variant===v).map(r=>r.block.slice(-1)).sort(),['1','2'],suite+' '+v+' duplicate or missing repeats')
+  }
 }
 const csv=rows=>[Object.keys(rows[0]),...rows.map(r=>Object.values(r))].map(r=>r.join(',')).join('\n')+'\n'
-const prefix=fourth?'ptc4-':'ptc3-'
+const prefix=fifth?'ptc5-':fourth?'ptc4-':'ptc3-'
 writeFileSync(prefix+'results.csv',csv(all))
 if(failed.length)writeFileSync(prefix+'incomplete.csv',csv(failed))
 const summary=[]

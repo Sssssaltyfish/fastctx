@@ -3,7 +3,7 @@ import {spawn,spawnSync} from 'node:child_process'
 import {join,basename,dirname} from 'node:path'
 const variant=process.argv.find(v=>v.startsWith('--case='))?.slice(7)
 const suite=process.argv.find(v=>v.startsWith('--suite='))?.slice(8)??'ledger'
-assert.ok(['ledger','routes','trace','audit'].includes(suite))
+assert.ok(['ledger','routes','trace','audit','large','search'].includes(suite))
 const {fixture,tasks,check}=await import('./'+suite+'.mjs')
 import {pathToFileURL} from 'node:url'
 import {createInterface} from 'node:readline'
@@ -14,6 +14,9 @@ import {once} from 'node:events'
 import {zstdDecompressSync} from 'node:zlib'
 import {forward,strip,guideFor} from './wire.mjs'
 const catalog=process.argv.includes('--catalog')
+const timing=process.argv.includes('--timing')
+let timingStep=0
+if(timing)assert.ok(!catalog&&suite==='trace'&&variant==='jq')
 if(catalog)process.env.CPA_API_KEY='local-probe-only'
 const root=mkdtempSync(join(process.cwd(),'trial3-'+suite+'-'+variant+'-')),home=join(root,'user'),profile=join(home,'.codex'),cwd=join(root,'storefront')
 const tmp={HOME:home,USERPROFILE:home,LOCALAPPDATA:join(home,'local'),APPDATA:join(home,'roaming'),CODEX_HOME:profile,FASTCTX_TEST_BUILD_ID:randomUUID().slice(0,12),FASTCTX_TEST_RUNTIME_IDLE_MS:'1000',FASTCTX_LAZY_SHARED:'1'}
@@ -21,11 +24,12 @@ import {proxy,prelude} from '../proxy.mjs'
 const cli=join(process.env.USERPROFILE,'.cargo','bin','openai-codex.exe').replaceAll('\\','/')
 const host=process.env.CODE_MODE_HOST
 assert.ok(existsSync(cli)&&existsSync(host),'need openai-codex and CODE_MODE_HOST')
-const pre=variant!=='none', lab=catalog?'catalog':'bench'
-assert.ok(['none','old','core','text','full','rules','write','edit','jq'].includes(variant))
-const exe=variant==='old'?process.env.OLD_FASTCTX:process.env.PTC_FASTCTX
+const upstream=variant==='upstream',pre=variant!=='none'&&!upstream, lab=catalog?'catalog':'bench'
+assert.ok(['none','pre','old','core','text','full','rules','write','edit','jq','rg','upstream'].includes(variant))
+const exe=upstream?join(process.env.USERPROFILE,'.fastctx','bin','fastctx.exe'):['pre','old'].includes(variant)?process.env.OLD_FASTCTX:process.env.PTC_FASTCTX
+if(upstream)delete tmp.FASTCTX_LAZY_SHARED
 if(pre)assert.ok(existsSync(exe),'missing FastCtx binary')
-if(pre&&variant!=='old')tmp.FASTCTX_PTC='1'
+if(pre&&!['pre','old'].includes(variant))tmp.FASTCTX_PTC='1'
 tmp.FASTCTX_BASH='C:/Program Files/Git/bin/bash.exe'
 const task=tasks[0]
 console.log(basename(root),task)
@@ -55,6 +59,12 @@ const start=Date.now()
 const log=(...args)=>{const record=[((Date.now()-start)/1000).toFixed(1),...args];appendFileSync(join(root,'events.jsonl'),JSON.stringify(record)+'\n');if(args[0]!=='item/started')console.log(JSON.stringify(record).slice(0,240))}
 log('variant',variant,suite)
 Object.assign(env,tmp,{NO_PROXY:'localhost,127.0.0.1',CODEX_CLI_PATH:cli,FASTCTX_STRUCTURED:'1'})
+if(upstream){
+  delete env.FASTCTX_STRUCTURED
+  const version=sync(exe,['--version']).trim()
+  log('upstreamVersion',version)
+  assert.equal(version,'fastctx 0.2.6')
+}
 let provider=readFileSync(join(process.env.USERPROFILE,'.codex','openai-codex.config.toml'),'utf8').split('[agents.')[0].replace('"xhigh"','"medium"')
 let local,summary
 const localKey=randomUUID()
@@ -74,12 +84,32 @@ assert.ok(process.env.CPA_API_KEY)
   // Independent reviewer requests do not contain the task's tools or AGENTS declaration.
   // Forward to the configured provider unchanged. Never substitute a local decision.
   const mainHeader=body.input.some(x=>['developer','system'].includes(x.role)&&Array.isArray(x.content)&&x.content.some(b=>b.text?.includes('- mcp__fastctx: Local-file tools: inspect')))
-  if(!catalog&&!mainHeader&&pendingReplace.size){
+  if(timing&&!mainHeader){res.writeHead(400).end('Read-only timing probe does not handle reviews');return}
+  if(!catalog&&!mainHeader&&pendingReplace.size&&!(upstream&&JSON.stringify(body.tools).includes('mcp__fastctx'))){
     log('auxiliary',body.model)
     return forward(body,endpoint,process.env.CPA_API_KEY,res,(k,v)=>log('aux-'+k,v))
   }
   const audit=strip(body,variant)
   log('wire',audit)
+  if(timing){
+    const code=[
+      'text((await run("git status --short")).exitCode);text((await read("README.md")).length)',
+      ...[false,true,true,false].map(parallel=>{
+        const a='run("Start-Sleep -Milliseconds 900; Write-Output first")'
+        const b='run("Start-Sleep -Milliseconds 900; Write-Output second")'
+        return 'const data='+(parallel?'await Promise.all(['+a+','+b+'])':'[await '+a+',await '+b+']')+';text(data)'
+      }),
+      'text((await Promise.all([glob("**/*"),read("README.md"),grep("handler",{mode:"files"})])).map(a=>a.length))'
+    ][timingStep++]
+    const id='resp_'+randomUUID()
+    const item=code?{type:'custom_tool_call',name:'exec',input:code,call_id:'call_'+timingStep,id:'ctc_'+timingStep}:{type:'message',role:'assistant',id:'msg_'+randomUUID(),content:[{type:'output_text',text:'done'}]}
+    res.writeHead(200,{'Content-Type':'text/event-stream'})
+    const emit=(type,fields)=>res.write('event: '+type+'\ndata: '+JSON.stringify({type,...fields})+'\n\n')
+    emit('response.created',{response:{id,status:'in_progress',output:[]}})
+    emit('response.output_item.done',{output_index:0,item})
+    emit('response.completed',{response:{id,status:'completed',output:[item]}})
+    res.end();return
+  }
   if(!catalog)return forward(body,endpoint,process.env.CPA_API_KEY,res,log)
   const all=JSON.stringify(body),tools=JSON.stringify(body.tools??[])
   console.log('catalog-context',all.match(/.{0,75}mcp__fastctx.{0,150}/)?.[0],all.match(/.{0,45}inspect_local_file.{0,85}/)?.[0])
@@ -98,16 +128,20 @@ assert.ok(process.env.CPA_API_KEY)
 // Explicit MXC fails closed. prefer_mxc alone can fall back to interactive Windows setup.
 const config=provider+'\n[windows]\nsandbox = "mxc"\n'
 for (const file of ['openai-codex.config.toml','config.toml']) writeFileSync(join(profile,file),config)
-const probe=sync(cli,['-c','windows.sandbox=mxc','sandbox','--include-managed-config','--permission-profile',':workspace','--','cmd.exe','/d','/c','echo','MXC_OK'],{timeout:15000,env:{...env,CPA_API_KEY:process.env.CPA_API_KEY,USERPROFILE:process.env.USERPROFILE,HOME:process.env.USERPROFILE,LOCALAPPDATA:process.env.LOCALAPPDATA,APPDATA:process.env.APPDATA}})
+const probe=sync(cli,['-c','windows.sandbox=mxc','sandbox','--include-managed-config','--permission-profile',':workspace','--','cmd.exe','/d','/c','echo','MXC_OK'],{timeout:90000,env:{...env,CPA_API_KEY:process.env.CPA_API_KEY,USERPROFILE:process.env.USERPROFILE,HOME:process.env.USERPROFILE,LOCALAPPDATA:process.env.LOCALAPPDATA,APPDATA:process.env.APPDATA}})
 assert.equal(probe.trim(),'MXC_OK')
 log('probe','mxc')
-const source=!pre?'':variant==='old'?readFileSync(new URL('old.js',import.meta.url),'utf8'):prelude(cwd,variant)
+const source=!pre?'':['pre','old'].includes(variant)?readFileSync(new URL(variant+'.js',import.meta.url),'utf8'):prelude(cwd,variant)
 const bridge=pre?await proxy(host,env,cwd,log,source):null
 log('setup',cli,profile,lab)
 const params=['app-server','--listen','stdio://','--log-dir',join(root,'log'),'-c','windows.sandbox=mxc']
 if(pre)params.push('--code-mode-host',bridge.url)
 const settings={'features.code_mode_host':true,'features.code_mode.enabled':true,'features.memories':false,'model_reasoning_effort':'medium','features.code_mode.direct_only_tool_namespaces':[],['projects.'+JSON.stringify(cwd)+'.trust_level']:'trusted'}
-if(variant!=='none'){
+if(upstream){
+ settings['features.code_mode.direct_only_tool_namespaces']=['mcp__fastctx']
+ Object.assign(settings,{'mcp_servers.fastctx.command':exe,'mcp_servers.fastctx.args':['serve'],'mcp_servers.fastctx.startup_timeout_sec':120,'mcp_servers.fastctx.tool_timeout_sec':300})
+ for(const [k,v] of Object.entries({...tmp,FASTCTX_TOKEN_BUDGET:'54000',FASTCTX_GREP_TOKEN_BUDGET:'10800',FASTCTX_GLOB_TOKEN_BUDGET:'5400',FASTCTX_RUN_TOKEN_BUDGET:'10800',FASTCTX_JOB_OUTPUT_TOKEN_BUDGET:'5400'}))settings['mcp_servers.fastctx.env.'+k]=v
+}else if(variant!=='none'){
  Object.assign(settings,{'mcp_servers.fastctx.command':exe,'mcp_servers.fastctx.args':['serve'],'mcp_servers.fastctx.enabled_tools':['glob','grep','inspect_local_file','replace'],'mcp_servers.fastctx.omit_tools_from':['direct'],'mcp_servers.fastctx.startup_timeout_sec':30,'mcp_servers.fastctx.tools.replace.approval_mode':'prompt'})
  for(const [k,v] of Object.entries({...tmp,FASTCTX_STRUCTURED:'1'}))settings['mcp_servers.fastctx.env.'+k]=v
 }
@@ -163,7 +197,7 @@ try{
  const tools=(await rpc('mcpServerStatus/list',{})).data.find(x=>x.name==='fastctx')
  log('tools',Object.keys(tools?.tools||{}))
 assert.equal(Object.keys(tools?.tools||{}).length,variant==='none'?0:4)
-if(tools)assert.ok(tools.tools.grep.inputSchema.properties.readable)
+if(tools)assert.equal(!!tools.tools.grep.inputSchema.properties.readable,!upstream)
 const account=await rpc('account/read',{refreshToken:false})
 log('auth',account.account?.type)
 log('loginRequired',account.requiresOpenaiAuth)
@@ -171,14 +205,15 @@ log('loginRequired',account.requiresOpenaiAuth)
  log('provider',t.modelProvider);assert.equal(t.modelProvider,'cpa');assert.equal(t.sandbox.type,'workspaceWrite')
  threadId=t.thread.id
  log('ready',t.model,t.sandbox?.type,t.approvalPolicy,t.approvalsReviewer,t.instructionSources)
- if(pre)assert.ok(t.instructionSources.some(s=>s.toLowerCase().includes(basename(root).toLowerCase())),'missing repository instructions')
+ if(pre||upstream)assert.ok(t.instructionSources.some(s=>s.toLowerCase().includes(basename(root).toLowerCase())),'missing repository instructions')
  if(process.argv.includes('--setup')){local.close();server.stdin.end();setTimeout(()=>server.kill(),3500).unref();await new Promise(r=>server.on('exit',r));process.exit(0)}
 for(const [i,task] of tasks.entries()){completed=false;turnId=undefined;log('stage',i+1)
  const ended=new Promise(r=>done=r)
- await rpc('turn/start',{threadId:t.thread.id,input:[{type:'text',text:task}],effort:'medium'})
+  await rpc('turn/start',{threadId:t.thread.id,input:[{type:'text',text:timing?'Time independent read-only commands and search.':task}],effort:'medium'})
  await ended
  if(catalog){assert.ok(summary);assert.ok(summary.guide);assert.deepEqual(summary.legacy,[]);break}
  if(!completed){process.exitCode=1;break}
+  if(timing){assert.equal(timingStep,7);break}
 
  try{log('verification',i+1,validate(i+1,original))}catch(e){log('verificationError',e.message)}
  try{log('tests',sync(process.execPath,['--test']).split('\n').filter(l=>/pass|fail/.test(l)))}catch(e){log('testError',e.message)}

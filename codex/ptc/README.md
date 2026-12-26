@@ -156,3 +156,36 @@ node "$bench/batch.mjs" a1 routes-write routes-edit routes-jq ledger-rules ledge
 node "$bench/batch.mjs" a2 audit-none audit-write audit-jq routes-jq routes-edit routes-write trace-write ledger-write ledger-rules
 node "$bench/stats.mjs" --study4
 ```
+
+### Baselines, JSON size and search naming
+
+For study 5, place the stock FastCtx 0.2.6 instruction block in
+`upstream.AGENTS.md` in the output directory. The upstream arm uses the local
+`.fastctx/bin/fastctx.exe` and four direct MCP tools. Set `OLD_FASTCTX` to the
+original structured build used with the initial prelude. The pre arm uses
+[the original globals](bench/pre.js), [short instructions](bench/pre.md)
+and its original deferred header. The jq arm is the complete current surface.
+The rg arm renames only grep and grep_text in that surface.
+
+```powershell
+$env:PTC_STUDY = '5'
+$env:PTC_JOBS = '3'
+$jobs = foreach ($suite in 'audit','ledger','routes','trace','large','search') {
+  foreach ($arm in 'none','upstream','pre','jq') { "$suite-$arm" }
+}
+$jobs += 'large-write','trace-rg','search-rg'
+node "$bench/batch.mjs" b1 @jobs
+[array]::Reverse($jobs)
+node "$bench/batch.mjs" b2 @jobs
+node "$bench/stats.mjs" --study5
+```
+
+Jobs may be scheduled in smaller batches. For interrupted sessions use a
+new label ending in the original repeat number. Completed pairs are checked
+by task and repeat. A local timing probe for the actual Code Mode host uses
+fixed read-only calls without requesting model completions. It runs two
+independent 900 ms delays in serial, parallel, parallel, serial order.
+
+```powershell
+node "$bench/session.mjs" --live --timing --case=jq --suite=trace
+```
