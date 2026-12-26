@@ -1,49 +1,21 @@
 import {readFileSync,writeFileSync,existsSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {prepare as previous} from './study14.mjs'
-import {setTimeout as delay} from 'node:timers/promises'
 
 const trace=root=>readFileSync(resolve(root,'../calls.jsonl'),'utf8').trim().split('\n').map(JSON.parse)
-export const idleOutput=(source,name)=>source==='bg'?'bg("receipt") ready':'command session '+name+' exited'
 export function gradeIdle(root){
   const events=readFileSync(resolve(root,'../events.jsonl'),'utf8').trim().split('\n').map(JSON.parse)
   const by=k=>events.filter(e=>e[1]===k)
   const id=existsSync(resolve(root,'proof'))?readFileSync(resolve(root,'proof'),'utf8'):''
   const answers=by('item/completed').filter(e=>e[2]==='agentMessage'&&e[6]==='final_answer')
-  const passed=!!id&&by('idleTurn').length===2&&by('idleResume').length===1&&by('idleInput').length===1&&
-    by('idleEvent')[0]?.[4]===true&&answers[0]?.[7]?.trim()==='LAUNCHED'&&answers[1]?.[7]?.includes(id)&&
+  const woke=by('wakeStart').length===1&&by('wakeReady')[0]?.[5]===true
+  const legacy=by('idleResume').length===1&&by('idleEvent')[0]?.[4]===true
+  const passed=!!id&&by('idleTurn').length===2&&(woke||legacy)&&by('idleInput').length===1&&
+    answers[0]?.[7]?.trim()==='LAUNCHED'&&answers[1]?.[7]?.includes(id)&&
     trace(root).some(x=>x.type==='output'&&x.body.includes(id))
   return {pass:!!passed,turns:by('idleTurn').length,answers:answers.length,stdout:!!id,delivered:by('idleInput').length}
 }
 
-// This driver is opt-in for an isolated idle diagnostic, one task and one wake.
-// A normal trial never starts a turn after a final answer.
-export function idleProbe(log,variant){
-  const event=Promise.withResolvers()
-  let idle=false,sent=false
-  function signal(source,name){
-    if(sent)return false
-    sent=true
-    log('idleEvent',source,name,idle)
-    event.resolve({source,name,after:idle})
-    return true
-  }
-  return {
-    ready:job=>job.name==='receipt'&&signal('bg',job.name),
-    native:item=>{
-      if(!['bg','adaptive'].includes(variant)&&item.processId!=null&&item.exitCode!=null)
-        signal('command',item.processId)
-    },
-    async next(){
-      idle=true
-      const item=await Promise.race([event.promise,delay(43000,null,{ref:false})])
-      if(!item?.after){log('idleMiss');return null}
-      const output=idleOutput(item.source,item.name)
-      log('idleResume',item.source)
-      return {name:'job_complete',kind:'toolResult',output}
-    }
-  }
-}
 export async function prepare(suite,cwd,variant){
   if(suite==='idle'){
     const bg=['bg','adaptive'].includes(variant)

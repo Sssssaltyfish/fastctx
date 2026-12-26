@@ -52,10 +52,13 @@ function success(ev){
     return (result.exitCode??result.exit_code)===0
   }catch{return false}
 }
-export function observationBridge(up,log,{mode,samples=[],onReady,strictGrace=false}){
-  const bg=['bg','adaptive'].includes(mode)?background(up,log,onReady):null
+export function observationBridge(up,log,{mode,samples=[],onReady,onConsume,review,strictGrace=false}){
+  const bg=['bg','adaptive'].includes(mode)?background(up,log,onReady,onConsume):null
   const progress=['progress','eta'].includes(mode)
   if(!bg&&!progress&&mode!=='collect')throw Error('invalid observation mode')
+  const timeoutMs=review?.timeoutMs??100,mergeMs=review?.mergeMs??2000
+  if(review&&(!bg||typeof review.decide!=='function'||!Number.isSafeInteger(timeoutMs)||timeoutMs<1||
+    !Number.isSafeInteger(mergeMs)||mergeMs<=timeoutMs||mergeMs>30000))throw Error('invalid completion review options')
   const states=new Map(),native=new Map()
   function state(id){
     if(!states.has(id))states.set(id,{id,cells:new Map(),invocations:new Map(),delivered:new Map(),estimates:new Estimates(samples)})
@@ -82,10 +85,10 @@ export function observationBridge(up,log,{mode,samples=[],onReady,strictGrace=fa
     const {cell,info}=match
     cell.pending.delete(info)
     cell.completed++
-    if((mode==='eta'||mode==='adaptive')&&info.key){
+    if((mode==='eta'||mode==='adaptive'||review)&&info.key){
       const ok=success(ev)
       if(!ok)cell.unsuccessful=true
-      s.estimates.observe(info.key,ok?ms()-info.start:null)
+      if(mode!=='bg')s.estimates.observe(info.key,ok?ms()-info.start:null)
     }
   }
   function stage(s,cell){
@@ -101,16 +104,21 @@ export function observationBridge(up,log,{mode,samples=[],onReady,strictGrace=fa
   function release(s,id){
     unary(up,'YieldObservation',m(f(1,s.id),f(3,id))).catch(e=>log('yieldError',e.message))
   }
-  function wake(s,watch,source,kind){
+  function wake(s,watch,source,kind,printed){
     if(!watch||watch.sent)return
     const owner=watch.cell
     const fire=()=>{
       if(owner.watch!==watch||watch.sent)return
       watch.sent=true
+      watch.review?.abort()
+      clearTimeout(watch.timer)
       log('wake',source,owner.id,kind)
       release(s,watch.id)
     }
-    if(kind==='done'&&mode==='adaptive'&&owner.pending.size===1&&!s.cells.get(source)?.unsuccessful){
+    // Never ask twice during a wait. A second event can share this return.
+    if(watch.review)return setImmediate(fire)
+    const ordinary=kind==='done'&&!s.cells.get(source)?.unsuccessful
+    if(ordinary&&mode==='adaptive'&&owner.pending.size===1){
       const [job]=owner.pending
       const delay=s.estimates.grace(job.key,ms()-job.start,strictGrace)
       log('schedule',source,owner.id,delay)
@@ -119,12 +127,36 @@ export function observationBridge(up,log,{mode,samples=[],onReady,strictGrace=fa
         return
       }
     }
+    // The wait limit is a deadline, not a prediction of the time remaining.
+    // Only inspect text already printed for the primary model. Never expose
+    // nested command output, bg packets, private state or partial results.
+    if(review&&ordinary&&!watch.timer&&printed&&watch.deadline-ms()>timeoutMs){
+      const controller=watch.review=new AbortController()
+      const {signal}=controller,start=ms()
+      const info={session:s.id,source,owner:owner.id,event:printed.slice(-1024),signal}
+      const fallback=()=>{
+        if(signal.aborted)return
+        log('review',source,owner.id,'fallback',Math.round(ms()-start))
+        fire()
+      }
+      watch.timer=setTimeout(fallback,timeoutMs)
+      Promise.resolve().then(()=>signal.aborted?null:review.decide(info)).then(choice=>{
+        if(signal.aborted)return
+        const elapsed=ms()-start
+        if(elapsed>=timeoutMs||!['wake','merge'].includes(choice))return fallback()
+        clearTimeout(watch.timer)
+        log('review',source,owner.id,choice,Math.round(elapsed))
+        if(choice==='wake')fire()
+        else watch.timer=setTimeout(fire,Math.max(0,mergeMs-elapsed))
+      },fallback)
+      return
+    }
     // Flush the request and any native notification before yielding.
     setImmediate(fire)
   }
   const failed=out=>get(out,4)||get(out,5)&&str(fields(get(out,5)),1)
   function listen(s,owner,id,limit){
-    const watch=owner.watch={cell:owner,id,peers:[]}
+    const watch=owner.watch={cell:owner,id,peers:[],deadline:ms()+limit}
     for(const peer of s.cells.values()){
       if(peer===owner||!peer.yielded||peer.busy||peer.probing)continue
       if(watch.peers.length===8)break
@@ -142,7 +174,7 @@ export function observationBridge(up,log,{mode,samples=[],onReady,strictGrace=fa
         peer.cache=raw
         peer.notified=false
         if(peer.busy||peer.publisher&&!get(out,2)&&!failed(out))return
-        wake(s,watch,peer.id,failed(out)?'error':'done')
+        wake(s,watch,peer.id,failed(out)?'error':'done',review&&!get(out,3)?bodyText(out):null)
       }).catch(e=>log('listenError',peer.id,e.message))
         .finally(()=>{peer.listening=null;peer.probing=null})
     }
@@ -151,6 +183,7 @@ export function observationBridge(up,log,{mode,samples=[],onReady,strictGrace=fa
   function retire(s,watch){
     if(!watch||watch.cell.watch!==watch)return
     clearTimeout(watch.timer)
+    watch.review?.abort()
     watch.cell.watch=null
     for(const peer of watch.peers)if(peer.listening)release(s,peer.listening)
   }

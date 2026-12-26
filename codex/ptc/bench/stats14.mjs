@@ -3,7 +3,8 @@
 // Optional: --batch=s1,s2 --variants=none,pre,lean,collect,progress,eta
 import {existsSync,readFileSync,readdirSync,writeFileSync} from 'node:fs'
 import {spawnSync} from 'node:child_process'
-import {gradeIdle,idleOutput} from './study15.mjs'
+import {gradeIdle} from './study15.mjs'
+import {metrics} from './usage.mjs'
 
 function check(ok,message){if(!ok)throw Error(message)}
 const args=process.argv.slice(2)
@@ -28,19 +29,6 @@ function lines(file){
   })
 }
 
-// Keep PTC12 pricing. Tool estimates and reasoning overlap the usage figures.
-function metrics(u,source=0,returned=0){
-  const {inputTokens:input,cachedInputTokens:cached,cacheWriteInputTokens:write,
-    outputTokens:output,reasoningOutputTokens:reasoning,totalTokens:total}=u
-  const plain=input-cached-write
-  check([plain,input,cached,write,output,reasoning,total].every(integer)&&reasoning<=output&&input+output===total,
-    'usage 字段无效或总量不符')
-  const inputUSD=(plain*8+cached*0.4+write*10)/1e6
-  return {requests:1,plain,plainUSD:round(plain*8e-6),write,writeUSD:round(write*10e-6),
-    cached,cachedUSD:round(cached*0.4e-6),input,inputUSD:round(inputUSD),output,outputUSD:round(output*40e-6),
-    total,usd:round(inputUSD+output*40e-6),reasoning,reasoningUSD:round(reasoning*40e-6),
-    source,sourceUSD:round(source*40e-6),returned,returnedUSD:round(returned*8e-6)}
-}
 function reconcile(usage){
   const running={}
   for(const [i,[,,total,last]] of usage.entries()){
@@ -164,10 +152,11 @@ function inspect(t){
   check(!t.guide.includes('\0'),'声明含 NUL')
   const calls=traceFor(dir)
   if(idle){
-    check(calls.length===2&&usage.length===4&&by('idleInput').length===1&&by('idleEvent').length===1,'跨回合诊断未对齐')
+    const events=by('wakeReady').map(([time,,thread,source,name])=>[time,thread,source,name]).concat(by('idleEvent'))
+    check(calls.length===2&&usage.length===4&&by('idleInput').length===1&&events.length===1,'跨回合诊断未对齐')
     check(calls[0].end<=turn[0][0]*1000+100&&calls[1].ms>=turn[0][0]*1000-100,'跨回合调用顺序不符')
     t.passed=+gradeIdle(dir+'/project').pass
-    const [,,source,name]=by('idleEvent')[0],body=idleOutput(source,name)
+    const [,,source,name]=events[0],body=first('wakePayload')??(source==='bg'?'bg("receipt") ready':'command session '+name+' exited')
     calls[0].outputs.push({ms:Math.round(by('idleInput')[0][0]*1000),bytes:Buffer.byteLength(body),body})
     calls.splice(1,0,null) // First turn's final answer, followed by the resume.
   }

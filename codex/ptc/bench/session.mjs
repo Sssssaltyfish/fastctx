@@ -31,6 +31,8 @@ import http from 'node:http'
 import {once} from 'node:events'
 import {zstdDecompressSync} from 'node:zlib'
 import {forward,strip,guideFor} from './wire.mjs'
+import {createWakeHost} from '../wake.mjs'
+import {setTimeout as delay} from 'node:timers/promises'
 const catalog=process.argv.includes('--catalog')
 const timing=process.argv.includes('--timing')
 const shellProbe=process.argv.includes('--shell-probe')
@@ -179,11 +181,21 @@ log('probe','mxc')
 const observe=fourteen&&['collect','progress','eta','parallel','bg','adaptive'].includes(variant)
 const source=!pre?'':['pre','old'].includes(variant)?readFileSync(new URL(variant+'.js',import.meta.url),'utf8'):prelude(cwd,observe?'lean':variant,{bounded})
 if(fourteen)log('limits',bounded)
-const idle=suite==='idle'?(await import('./study15.mjs')).idleProbe(log,variant):null
+// One bridge per trial thread. Only the idle test subscribes to a new turn.
+const idle=suite==='idle'?Promise.withResolvers():null
+const bgReceipt=idle&&['bg','adaptive'].includes(variant)
+const wake=idle&&createWakeHost({log,start:params=>{
+  log('wakePayload',params.toolOutput.output)
+  done=()=>idle.resolve(completed)
+  completed=false
+  return rpc('turn/start',{...params,effort:'medium'})
+},onError:()=>idle.resolve(false)})
 const strictGrace=fifteen&&process.env.PTC15_STRICT_GRACE==='1'
 if(fifteen&&variant==='adaptive')log('strictGrace',strictGrace)
 const bridge=pre?await proxy(host,env,cwd,log,source,observe?{
-  mode:variant==='parallel'?'collect':variant,samples:data.samples,onReady:idle?.ready,strictGrace
+  mode:variant==='parallel'?'collect':variant,samples:data.samples,strictGrace,
+  onReady:wake?job=>wake.ready(threadId,'bg',job.name,job.failed):undefined,
+  onConsume:wake?job=>wake.consume(threadId,'bg',job.name):undefined
 }:null):null
 log('setup',cli,profile,lab)
 const params=['app-server','--listen','stdio://','--log-dir',join(root,'log'),'-c','windows.sandbox=mxc']
@@ -204,7 +216,7 @@ if(upstream){
  }
  for(const [k,v] of Object.entries({...tmp,FASTCTX_STRUCTURED:'1'}))settings['mcp_servers.fastctx.env.'+k]=v
 }
-const parallelMcp=variant==='parallel'||fifteen&&fastshell&&process.env.PTC15_PARALLEL==='1'
+const parallelMcp=variant==='parallel'||fifteen&&fastshell&&process.env.PTC15_PARALLEL!=='0'
 if(fourteen){
  settings.approval_policy='never'
  if(parallelMcp)settings['mcp_servers.fastctx.supports_parallel_tool_calls']=true
@@ -242,6 +254,7 @@ createInterface({input:server.stdout}).on('line',line=>{
   const {resolve,reject}=pending.get(m.id);pending.delete(m.id)
   if(m.error)reject(Error(m.error.message.slice(0,300)));else resolve(m.result);return
  }
+ if(p?.threadId===threadId)wake?.notify(m.method,p)
  if(m.method==='turn/started'&&p.threadId===threadId){
    turnId=p.turn.id
    if(idle)log('idleTurn',p.turn.id)
@@ -257,6 +270,8 @@ createInterface({input:server.stdout}).on('line',line=>{
   if(fourteen&&a.type==='message'&&a.role==='developer')for(const b of a.content??[]){
     const state=b.text?.match(/<command_sessions>[\s\S]*?<\/command_sessions>/)
     if(state)log('commandSessions',state[0].slice(0,600))
+    const receipt=idle&&!bgReceipt&&state?.[0].match(/running (\d+)/)
+    if(receipt)wake.watch(threadId,'command',receipt[1])
   }
  }
  if(m.method==='turn/completed'&&p.threadId===threadId){completed=p.turn.status==='completed';log('turn',p.turn.status,p.turn.error?.message?.slice(0,300));done?.()}
@@ -266,7 +281,8 @@ createInterface({input:server.stdout}).on('line',line=>{
     bridge.command(a.processId,m.method==='item/completed')
     log('nativeState',a.processId,m.method)
   }
-  if(idle&&p.threadId===threadId&&m.method==='item/completed'&&a.type==='commandExecution')idle.native(a)
+  if(fifteen&&p.threadId===threadId&&(a.type==='commandExecution'||a.type==='mcpToolCall'))
+    trace('clock',{event:m.method,id:a.id,tool:a.tool??a.type})
   if(a.type==='mcpToolCall'&&((a.server==='fastctx'&&(a.tool==='replace'||(fastshell&&a.tool==='run')))||a.server==='bulletins')){
    if(m.method==='item/started')pendingReview.add(a.id)
    else pendingReview.delete(a.id)
@@ -313,6 +329,7 @@ log('loginRequired',account.requiresOpenaiAuth)
  if(fourteen)assert.equal(t.approvalPolicy,'never')
  log('provider',t.modelProvider);assert.equal(t.modelProvider,modelProvider);assert.equal(t.sandbox.type,'workspaceWrite')
  threadId=t.thread.id
+ if(bgReceipt)wake.watch(threadId,'bg','receipt')
  log('ready',t.model,t.sandbox?.type,t.approvalPolicy,t.approvalsReviewer,t.instructionSources)
  if(isolated)assert.deepEqual(t.instructionSources??[],[],'unexpected inherited instructions')
  else if(pre||upstream)assert.ok(t.instructionSources.some(s=>s.toLowerCase().includes(basename(root).toLowerCase())),'missing repository instructions')
@@ -328,15 +345,8 @@ for(const [i,task] of prompts.entries()){completed=false;turnId=undefined;log('s
     break
   }
  if(!completed){process.exitCode=1;break}
- if(idle){
-   const input=await idle.next()
-   if(input){
-     const resumed=new Promise(r=>done=r)
-     completed=false
-     await rpc('turn/start',{threadId,input:[],toolOutput:input,effort:'medium'})
-     await resumed
-     if(!completed){process.exitCode=1;break}
-   }
+ if(idle&&!await Promise.race([idle.promise,delay(60000,false,{ref:false})])){
+   log('idleMiss');process.exitCode=1;break
  }
   if(timing){assert.equal(timingStep,7);break}
   if(shellProbe){assert.equal(timingStep,5);break}
@@ -349,4 +359,4 @@ for(const [i,task] of prompts.entries()){completed=false;turnId=undefined;log('s
  }
  log('changes',git('status','--short'),git('diff','--stat'))
 }
-}finally{local?.close();local?.closeAllConnections();server.stdin.end();setTimeout(()=>server.kill(),3500).unref()}
+}finally{wake?.close();local?.close();local?.closeAllConnections();server.stdin.end();setTimeout(()=>server.kill(),3500).unref()}

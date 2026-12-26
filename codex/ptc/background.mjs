@@ -21,14 +21,22 @@ export async function unary(up,method,body){
 
 // This function is serialized into each V8 isolate. A suffix joins all
 // publishers, since Code Mode discards unawaited promises at module exit.
-function install(){
+function install(track){
   const send=tools.__ptc_bg_v1,local=new Map()
   delete tools.__ptc_bg_v1
   const i=ALL_TOOLS.findIndex(t=>t.name==='__ptc_bg_v1')
   if(i>=0)ALL_TOOLS.splice(i,1)
   const failure=e=>({error:String(e).slice(0,1024)||'bg rejected'})
   globalThis.bg=function(name,job){
-    if(arguments.length===1)return local.get(name)?.promise??send({op:'join',name}).then(packet=>{
+    if(arguments.length===1&&local.has(name)){
+      const task=local.get(name)
+      if(track&&!task.claim){
+        task.claim=task.started.then(()=>send({op:'claim',name}))
+        task.claim.catch(()=>{})
+      }
+      return task.promise
+    }
+    if(arguments.length===1)return send({op:'join',name}).then(packet=>{
       if(packet.error)throw Error(packet.error)
       return packet.value
     })
@@ -58,20 +66,21 @@ function install(){
     await Promise.all(jobs.map(v=>v.started))
     if(jobs.some(v=>!v.done))yield_control()
     await Promise.all(jobs.map(v=>v.publish))
+    if(track)await Promise.all(jobs.map(v=>v.claim))
   }
 }
 const name='__ptc_bg_v1'
 const def=f(5,m(f(1,name),f(2,f(1,name)),f(3,'Private cell rendezvous'),f(4,1)))
-export function prepare(input){
+export function prepare(input,track=false){
   const args=fields(input.subarray(5))
-  const js=';const __ptc_finish_v1=('+install.toString()+')();\n'+str(args,4)+'\n;await __ptc_finish_v1();\n'
+  const js=';const __ptc_finish_v1=('+install.toString()+')('+!!track+');\n'+str(args,4)+'\n;await __ptc_finish_v1();\n'
   // An empty enabled_tools list with a revision references a prior catalog.
   const catalog=get(args,5)||!get(args,8)?def:Buffer.alloc(0)
   if(args.some(t=>t.tag===5&&str(fields(t.value),1)===name))throw Error('reserved PTC tool name')
   return frame(m(replace(args,4,js),catalog))
 }
 
-export function background(up,log,onReady){
+export function background(up,log,onReady,onConsume){
   function reply(s,id,value,err){
     const answer=err?f(4,f(1,err)):f(3,f(1,JSON.stringify(value)))
     unary(up,'CompleteToolCall',m(f(1,s.id),f(2,id),answer)).catch(e=>{
@@ -85,6 +94,9 @@ export function background(up,log,onReady){
     log('bg',cancelled?'cancel':'settle',job.name,job.owner,readers,!!packet.error)
     for(const id of job.readers.keys())reply(s,id,packet)
     job.readers.clear()
+    // A cancelled Promise.race reader is removed before settlement. An
+    // outstanding reader gets its normal result instead of a second turn.
+    if(readers||cancelled)onConsume?.({session:s.id,name:job.name})
     return !readers&&!cancelled&&!onReady?.({session:s.id,name:job.name,failed:!!packet.error})
   }
   function accept(s,ev,cell){
@@ -103,9 +115,16 @@ export function background(up,log,onReady){
         log('bg','start',name,cell.id)
         reply(s,id,true)
       }else if(!job)throw Error('unknown bg name '+name)
+      else if(op==='claim'&&job.owner===cell.id){
+        onConsume?.({session:s.id,name})
+        reply(s,id,true)
+      }
       else if(op==='join'){
         log('bg','join',name,cell.id,!!job.packet)
-        if(job.packet)reply(s,id,job.packet)
+        if(job.packet){
+          onConsume?.({session:s.id,name})
+          reply(s,id,job.packet)
+        }
         else job.readers.set(id,cell.id)
       }else if(op==='settle'&&job.owner===cell.id&&!job.packet){
         const size=Buffer.byteLength(JSON.stringify(packet))
@@ -129,5 +148,5 @@ export function background(up,log,onReady){
       if(job.owner===cell&&!job.packet)finish(s,job,{error:'bg producer stopped'},true)
     }
   }
-  return {prepare,accept,cancel,closed}
+  return {prepare:input=>prepare(input,!!onConsume),accept,cancel,closed}
 }

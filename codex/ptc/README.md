@@ -786,3 +786,102 @@ deadline and verify both records, the acknowledgement and real overlap.
 prescribed and free-choice cases separate. The two-turn diagnostic
 requires an explicit batch filter. Multiple notification bodies with one
 call ID are counted separately, without inventing model requests.
+
+## Study 16 · Opt-in follow-up turns and completion review
+
+`createWakeHost` in [wake.mjs](./wake.mjs) runs in an app-server
+client. Give it the client's normal RPC sender and forward notifications
+from the first turn of each loaded thread. The client owns the connection
+and keeps the Code Mode session alive between turns.
+
+```js
+const wake = createWakeHost({
+  start: params => rpc("turn/start", params),
+  onError: (error, threadId) => report(error, threadId)
+})
+// Forward turn/started, turn/completed, item/completed and thread/closed.
+onNotification((method, params) => wake.notify(method, params))
+
+// The client opts into follow-up for a specific job. Use a fresh name.
+wake.watch(threadId, "bg", "receipt")
+// Include these options on the proxy for this thread.
+const options = {
+  mode: "adaptive",
+  onReady: ({name, failed}) => wake.ready(threadId, "bg", name, failed),
+  onConsume: ({name}) => wake.consume(threadId, "bg", name)
+}
+// For a native session, register the session_id returned by exec_command.
+// Call consume on collection or cancellation. Exit is observed via item/completed.
+wake.watch(threadId, "command", sessionId)
+```
+
+A positive acknowledgement from `ready` claims the notification. Other
+jobs keep the usual in-turn behavior. The host queues completions while
+a turn is active. On successful idle it starts an 80 ms window from the
+first eligible completion and sends one `job_complete` tool result with
+empty user input. Only status and identifiers cross this boundary.
+A reader retrieves the original value through `bg` or `write_stdin`.
+A new user turn pauses dispatch. Failure or interruption disarms pending
+work. An ambiguous start failure goes to `onError` without automatic
+replay. Close the registry with `wake.close(threadId)` or `wake.close()`.
+Registration and deduplication are per thread and in memory. A client
+sharing a bridge across threads must route callbacks by session.
+The benchmark binds one bridge per thread. Only its idle diagnostic opts
+into follow-up. Installing the proxy alone does not enable new turns.
+
+The separate optional `review` setting on a bg/adaptive proxy handles an
+ordinary peer completion **during an existing Wait**. It can select early
+return or a bounded merge. The original deadline and the primary model's
+generation remain untouched. The adaptive ETA fast path takes precedence.
+The reviewer gets identifiers, an AbortSignal and the last 1,024 JS code
+units of publicly printed text. Supply the goal and outstanding dependency
+from the host at the decision point. Never use the future completion gap
+as an ETA. Each wait can ask at most once. A second event or explicit
+notify releases the wait. Invalid output, timeout and rejected decisions
+fall back to early return. The target can finish during the review. Late
+decisions are ignored. Only the caller can cancel work in its own backend.
+The review timeout defaults to 100 ms and the total merge cap to 2 s from
+arrival. The opt-in live integration probe uses 8 s and 11 s respectively.
+
+```js
+const review = {
+  decide: ({session, source, owner, event, signal}) =>
+    classify({ ...snapshot(session, source, owner), event }, signal)
+    // Return "wake" or "merge", synchronously or via a Promise.
+}
+```
+
+Study 15 and later runs with the shell-capable server now enable parallel
+MCP tools by default. Set `PTC15_PARALLEL=0` for the historical serial
+control. Old `pre` bindings and the study 14 schedule keep their defaults.
+The client verifies the effective setting and logs start/end times by
+item ID in calls.jsonl. Use the task's process timestamps for actual
+overlap. See [study16.md](./study16.md) for results and limitations.
+
+Use the study 15 environment and the ordinary signed-in Codex CLI.
+The reviewer uses fresh ephemeral threads in an empty project with
+workspace-write and approval policy never. Scripts print local results
+directories. Keep these outside the repository.
+
+```powershell
+$env:PTC_STUDY = '15'
+$env:PTC15_PARALLEL = $null
+node "$bench/verifyWake16.mjs"
+node "$bench/verifyDelivery16.mjs"
+node "$bench/verify15.mjs"
+node "$bench/batch.mjs" x16 idle-none idle-pre idle-bg join-bg
+node "$bench/stats14.mjs" --batch=x16 --report=cross16
+node "$bench/replay16.mjs" history pairs single individual action holdout
+node "$bench/replay16.mjs" --compact single history pairs
+node "$bench/verifyDelivery16.mjs" --luna
+# Pass the three printed review directories as separate arguments.
+node "$bench/stats16.mjs" $ordinaryDir $compactDir $bridgeDir
+```
+
+The first two replay commands run the full prompt and base-instruction
+ablations. The last live probe uses only two public fixture messages.
+The scoring command also counts field text if PTC_COUNTER is set.
+History and holdout include reconstructions described in each row. The
+labels, explanations, original trace locations and case identifiers stay
+outside the prompt. The synthetic stress pairs deliberately repeat the
+same event in two different contexts.
