@@ -15,9 +15,11 @@ import {zstdDecompressSync} from 'node:zlib'
 import {forward,strip,guideFor} from './wire.mjs'
 const catalog=process.argv.includes('--catalog')
 const timing=process.argv.includes('--timing')
+const shellProbe=process.argv.includes('--shell-probe')
 let timingStep=0
 if(timing)assert.ok(!catalog&&suite==='trace'&&variant==='jq')
-if(catalog)process.env.CPA_API_KEY='local-probe-only'
+if(shellProbe)assert.ok(!catalog&&!timing&&suite==='trace'&&variant==='bash')
+if(catalog||shellProbe)process.env.CPA_API_KEY='local-probe-only'
 const root=mkdtempSync(join(process.cwd(),'trial3-'+suite+'-'+variant+'-')),home=join(root,'user'),profile=join(home,'.codex'),cwd=join(root,'storefront')
 const tmp={HOME:home,USERPROFILE:home,LOCALAPPDATA:join(home,'local'),APPDATA:join(home,'roaming'),CODEX_HOME:profile,FASTCTX_TEST_BUILD_ID:randomUUID().slice(0,12),FASTCTX_TEST_RUNTIME_IDLE_MS:'1000',FASTCTX_LAZY_SHARED:'1'}
 import {proxy,prelude} from '../proxy.mjs'
@@ -25,12 +27,13 @@ const cli=join(process.env.USERPROFILE,'.cargo','bin','openai-codex.exe').replac
 const host=process.env.CODE_MODE_HOST
 assert.ok(existsSync(cli)&&existsSync(host),'need openai-codex and CODE_MODE_HOST')
 const upstream=variant==='upstream',pre=variant!=='none'&&!upstream, lab=catalog?'catalog':'bench'
-assert.ok(['none','pre','old','core','text','full','rules','write','edit','jq','rg','upstream'].includes(variant))
+assert.ok(['none','pre','old','core','text','full','rules','write','edit','jq','rg','upstream','neutral','short','bash','named'].includes(variant))
 const exe=upstream?join(process.env.USERPROFILE,'.fastctx','bin','fastctx.exe'):['pre','old'].includes(variant)?process.env.OLD_FASTCTX:process.env.PTC_FASTCTX
 if(upstream)delete tmp.FASTCTX_LAZY_SHARED
 if(pre)assert.ok(existsSync(exe),'missing FastCtx binary')
 if(pre&&!['pre','old'].includes(variant))tmp.FASTCTX_PTC='1'
 tmp.FASTCTX_BASH='C:/Program Files/Git/bin/bash.exe'
+if(variant==='bash')assert.ok(existsSync(tmp.FASTCTX_BASH),'Git Bash not installed')
 const task=tasks[0]
 console.log(basename(root),task)
 for(const dir of [profile,join(home,'.fastctx'),tmp.LOCALAPPDATA,tmp.APPDATA,cwd,join(cwd,'src'),join(cwd,'test')])mkdirSync(dir,{recursive:true})
@@ -84,15 +87,20 @@ assert.ok(process.env.CPA_API_KEY)
   // Independent reviewer requests do not contain the task's tools or AGENTS declaration.
   // Forward to the configured provider unchanged. Never substitute a local decision.
   const mainHeader=body.input.some(x=>['developer','system'].includes(x.role)&&Array.isArray(x.content)&&x.content.some(b=>b.text?.includes('- mcp__fastctx: Local-file tools: inspect')))
-  if(timing&&!mainHeader){res.writeHead(400).end('Read-only timing probe does not handle reviews');return}
+  if((timing||shellProbe)&&!mainHeader){res.writeHead(400).end('Read-only probe does not handle reviews');return}
   if(!catalog&&!mainHeader&&pendingReplace.size&&!(upstream&&JSON.stringify(body.tools).includes('mcp__fastctx'))){
     log('auxiliary',body.model)
     return forward(body,endpoint,process.env.CPA_API_KEY,res,(k,v)=>log('aux-'+k,v))
   }
   const audit=strip(body,variant)
   log('wire',audit)
-  if(timing){
-    const code=[
+  if(timing||shellProbe){
+    const code=shellProbe?[
+      'text(await tools.exec_command({cmd:"git --version"}))',
+      'text(await run(\'echo "$BASH_VERSION"; uname -s; echo probe | tail -1\'))',
+      'await run_text("echo run_text; exit 17")',
+      `text(await tools.exec_command({cmd:"& 'C:/Program Files/Git/usr/bin/bash.exe' --noprofile --norc -c 'echo direct'; exit $LASTEXITCODE"}))`
+    ][timingStep++]:[
       'text((await run("git status --short")).exitCode);text((await read("README.md")).length)',
       ...[false,true,true,false].map(parallel=>{
         const a='run("Start-Sleep -Milliseconds 900; Write-Output first")'
@@ -209,11 +217,12 @@ log('loginRequired',account.requiresOpenaiAuth)
  if(process.argv.includes('--setup')){local.close();server.stdin.end();setTimeout(()=>server.kill(),3500).unref();await new Promise(r=>server.on('exit',r));process.exit(0)}
 for(const [i,task] of tasks.entries()){completed=false;turnId=undefined;log('stage',i+1)
  const ended=new Promise(r=>done=r)
-  await rpc('turn/start',{threadId:t.thread.id,input:[{type:'text',text:timing?'Time independent read-only commands and search.':task}],effort:'medium'})
+  await rpc('turn/start',{threadId:t.thread.id,input:[{type:'text',text:shellProbe?'Check the shell version and exit status.':timing?'Time independent read-only commands and search.':task}],effort:'medium'})
  await ended
  if(catalog){assert.ok(summary);assert.ok(summary.guide);assert.deepEqual(summary.legacy,[]);break}
  if(!completed){process.exitCode=1;break}
   if(timing){assert.equal(timingStep,7);break}
+  if(shellProbe){assert.equal(timingStep,5);break}
 
  try{log('verification',i+1,validate(i+1,original))}catch(e){log('verificationError',e.message)}
  try{log('tests',sync(process.execPath,['--test']).split('\n').filter(l=>/pass|fail/.test(l)))}catch(e){log('testError',e.message)}

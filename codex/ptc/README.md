@@ -7,7 +7,7 @@ an explicit MXC profile for the built-in shell. FastCtx is a separate MCP proces
 
 ## Using the bindings
 
-The complete model-facing declaration lives in [globals.md](globals.md). Examples
+The compact model-facing declaration lives in [short.md](short.md). Examples
 below assume a client has installed the prelude for the current working directory.
 
 ```js
@@ -188,4 +188,30 @@ independent 900 ms delays in serial, parallel, parallel, serial order.
 
 ```powershell
 node "$bench/session.mjs" --live --timing --case=jq --suite=trace
+```
+
+### Wording, compact declarations and shell selection
+
+The `neutral` arm changes only two sentences in `jq`. The `short` arm advertises
+a smaller subset of the same bindings using compact TypeScript. The `named`
+follow-up adds one sentence about availability in exec. Existing backend options
+remain available to previous clients. Use matching guide and prelude variants.
+
+The experimental `bash` arm changes the shell label and routes both command
+helpers through Git for Windows at `C:/Program Files/Git/bin/bash.exe`. Raw
+`tools.exec_command` and the jq adapter keep their original PowerShell path.
+All commands still go through the built-in command tool. Some MXC environments
+deny initialization of the MSYS shared directory. The local probe records
+the native Git control, both helpers and direct Bash launch in calls.jsonl.
+Check those outputs before interpreting model results. A successful task may
+have used the native command tool after Bash failed.
+
+```powershell
+$env:PTC_STUDY = '6'
+$env:PTC_JOBS = '3'
+node "$bench/session.mjs" --live --shell-probe --case=bash --suite=trace
+node "$bench/batch.mjs" x1 audit-jq audit-neutral trace-neutral trace-jq ledger-jq ledger-neutral
+node "$bench/batch.mjs" x1 ledger-bash ledger-short trace-short trace-bash audit-bash audit-short
+node "$bench/batch.mjs" x1 audit-named trace-named
+node "$bench/stats.mjs" --study6
 ```

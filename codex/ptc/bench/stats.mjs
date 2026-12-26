@@ -5,7 +5,7 @@ import {guideFor} from './wire.mjs'
 const read=f=>readFileSync(f,'utf8')
 const rows=f=>existsSync(f)?read(f).trim().split('\n').filter(Boolean).map(s=>JSON.parse(s)):[]
 const progress=process.argv.includes('--progress')
-const fifth=process.argv.includes('--study5'), fourth=fifth||process.argv.includes('--study4')
+const sixth=process.argv.includes('--study6'),fifth=sixth||process.argv.includes('--study5'), fourth=fifth||process.argv.includes('--study4')
 const variants=['none','old','core','text','full']
 const expected={trace:[4],ledger:[38,49],routes:[50,72]}
 const arms={audit:['none','write','jq'],routes:['write','edit','jq'],ledger:['rules','write'],trace:['write']}
@@ -18,10 +18,17 @@ if(fifth){
   expected.search=[5]
   expected.large=[5]
 }
+if(sixth){
+  for(const suite of Object.keys(expected)){
+    if(['trace','ledger','audit'].includes(suite))arms[suite]=['jq','neutral','short','bash']
+    else {delete expected[suite];delete arms[suite]}
+  }
+  for(const suite of ['trace','audit'])arms[suite].push('named')
+}
 const all=[],failed=[]
 const count=(a,k)=>a.reduce((n,r)=>n+r[k],0)
 for(const log of readdirSync('.')){
-  const tag=log.match(fifth?/^ptc5-([a-z0-9]+)-(trace|routes|ledger|audit|large|search)-(none|pre|upstream|jq|write|rg)\.log$/:fourth?/^ptc4-([a-z0-9]+)-(trace|routes|ledger|audit)-(none|rules|write|edit|jq)\.log$/:/^ptc3-([a-z0-9]+)-(trace|routes|ledger)-(none|old|core|text|full)\.log$/)
+  const tag=log.match(sixth?/^ptc6-([a-z0-9]+)-(trace|ledger|audit)-(jq|neutral|short|bash|named)\.log$/:fifth?/^ptc5-([a-z0-9]+)-(trace|routes|ledger|audit|large|search)-(none|pre|upstream|jq|write|rg)\.log$/:fourth?/^ptc4-([a-z0-9]+)-(trace|routes|ledger|audit)-(none|rules|write|edit|jq)\.log$/:/^ptc3-([a-z0-9]+)-(trace|routes|ledger)-(none|old|core|text|full)\.log$/)
   if(!tag)continue
   const [,block,suite,variant]=tag
   const folder=read(log).split(/\s/)[0]
@@ -114,6 +121,12 @@ for(const log of readdirSync('.')){
     parallel:calls(/\bPromise\.(?:all|allSettled|any|race)\s*\(/),
     http429:by('upstream').filter(e=>e[2]===429).length,backoffSec:by('backoff').reduce((s,e)=>s+e[2],0),
     mcpMs:count(m,'duration'),mcpKiB:+(count(m,'jsonBytes')/1024).toFixed(2)})
+  if(sixth)Object.assign(row,{
+    firstRaw:+/tools\.exec_command\s*\(/.test(exec[0]?.code??''),
+    firstProbe:+/\btypeof\s+glob\b|\bALL_TOOLS\b/.test(exec[0]?.code??''),
+    bashFailures:o.filter(x=>x.body.includes('NtCreateDirectoryObject')&&x.body.includes('0xC0000022')).length,
+    jqInvocations:uses(/(?<![\w.])jq\s*\(/g)
+  })
   all.push(row)
   console.log(block,suite,variant,passed?'ok':'FAIL',row.checks,row.usd,row.requests,row.displays,row.patterns,row.runExec,row.scriptErrors)
 }
@@ -123,11 +136,11 @@ for(const suite of Object.keys(expected)){
   const sizes=(fourth?arms[suite]:variants).map(v=>runs.filter(r=>r.variant===v).length)
   assert.ok(sizes[0]&&sizes.every(n=>n===sizes[0]),suite+' incomplete pairing')
   if(fifth)for(const v of arms[suite]){
-    assert.deepEqual(runs.filter(r=>r.variant===v).map(r=>r.block.slice(-1)).sort(),['1','2'],suite+' '+v+' duplicate or missing repeats')
+    assert.deepEqual(runs.filter(r=>r.variant===v).map(r=>r.block.slice(-1)).sort(),sixth?['1']:['1','2'],suite+' '+v+' duplicate or missing repeats')
   }
 }
 const csv=rows=>[Object.keys(rows[0]),...rows.map(r=>Object.values(r))].map(r=>r.join(',')).join('\n')+'\n'
-const prefix=fifth?'ptc5-':fourth?'ptc4-':'ptc3-'
+const prefix=sixth?'ptc6-':fifth?'ptc5-':fourth?'ptc4-':'ptc3-'
 writeFileSync(prefix+'results.csv',csv(all))
 if(failed.length)writeFileSync(prefix+'incomplete.csv',csv(failed))
 const summary=[]

@@ -1,6 +1,12 @@
 import {readFileSync} from 'node:fs'
 import https from 'node:https'
 export function guideFor(variant){
+  if(variant==='named')return guideFor('short').replace('## Code Mode globals','## Code Mode globals\nThese async functions are available directly in every exec.')
+  if(variant==='neutral')return guideFor('jq')
+    .replace('Call these async functions directly in every exec.','These async functions are available in exec.')
+    .replace('Run jq on JSON files or globs.','jq accepts JSON files or globs.')
+  if(['short','bash'].includes(variant))return readFileSync(new URL('../short.md',import.meta.url),'utf8')
+    .replace('PowerShell',variant==='bash'?'Git Bash':'PowerShell')
   if(variant==='none') return ''
   if(variant==='pre')return readFileSync(new URL('pre.md',import.meta.url),'utf8')
   if(variant==='upstream')return readFileSync('upstream.AGENTS.md','utf8')
@@ -48,9 +54,10 @@ export function strip(body,variant){
   if(removed!==expected)throw Error('Deferred lines removed '+removed)
   const header=JSON.stringify(body.input.filter(x=>['developer','system','user'].includes(x.role)))
   const visible=name=>header.includes('declare function '+name+'(')
-  const extended=['rules','write','edit','jq','rg'].includes(variant)
+  const study6=['neutral','short','bash','named'].includes(variant)
+  const extended=study6||['rules','write','edit','jq','rg'].includes(variant)
   if(visible('glob')!==!!expected||visible('read_text')!==(extended||['text','full'].includes(variant))||visible('run_text')!==(extended||variant==='full')||
-    visible('write')!==['write','jq','rg'].includes(variant)||visible('edit')!==(variant==='edit')||visible('jq')!==['jq','rg'].includes(variant)||
+    visible('write')!==(study6||['write','jq','rg'].includes(variant))||visible('edit')!==(variant==='edit')||visible('jq')!==(study6||['jq','rg'].includes(variant))||
     visible('rg')!==(variant==='rg')||visible('grep')!==(!!expected&&variant!=='rg'))throw Error('Incorrect instructions for '+variant)
   return {removed,legacy:0,variant}
 }
@@ -89,7 +96,7 @@ export function forward(body,url,key,res,log,attempt=0){
         return
       }
     }
-    if(r.statusCode===200&&['4','5'].includes(process.env.PTC_STUDY))watchUsage(r,log)
+    if(r.statusCode===200&&['4','5','6'].includes(process.env.PTC_STUDY))watchUsage(r,log)
     res.writeHead(r.statusCode,{'Content-Type':r.headers['content-type']??'text/event-stream'})
     r.on('error',()=>res.destroy())
     r.pipe(res)
