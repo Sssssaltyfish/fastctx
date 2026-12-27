@@ -11,9 +11,9 @@
 
   async function call(key, args, readable, maxTokens) {
     if (maxTokens !== undefined) {
-      if (!readable) throw Error('maxTokens applies only to _text')
+      if (!readable) throw Error('max_output_tokens applies only to _text')
       if (!Number.isSafeInteger(maxTokens) || maxTokens < 16)
-        throw RangeError('maxTokens must be an integer >=16')
+        throw RangeError('max_output_tokens must be an integer >=16')
       args.max_tokens = maxTokens
     }
     const result = await api[key]({...args, readable})
@@ -27,18 +27,35 @@
     return result.structuredContent
   }
 
-  const run = print => async (command, {cwd, timeoutMs, encoding, maxTokens, ...extra} = {}) => {
+  // Older threads can read the old properties without duplicating serialized output.
+  function fields(row) {
+    const out = {}
+    for (const [key, value] of Object.entries(row)) {
+      const name = key.replace(/[A-Z]/g, c => '_' + c.toLowerCase())
+      out[name] = value
+      if (name !== key) Object.defineProperty(out, key, {get: () => out[name]})
+    }
+    return out
+  }
+
+  const run = print => async (cmd, options = {}) => {
+    const {workdir, timeout_ms, max_output_tokens, encoding,
+      cwd = workdir, timeoutMs = timeout_ms, maxTokens = max_output_tokens, ...extra} = options
+    if (typeof cmd !== 'string') throw TypeError('Expected run(cmd, options)')
     if (timeoutMs !== undefined &&
         (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 240000))
-      throw RangeError('timeoutMs must be an integer in 1..240000')
+      throw RangeError('timeout_ms must be an integer in 1..240000')
     if (Object.keys(extra).length) throw Error('Unknown run option: ' + Object.keys(extra)[0])
-    return call('run', {command, cwd, timeout_ms:timeoutMs, encoding, login_shell:false}, print, maxTokens)
+    const result = await call('run', {
+      command:cmd, cwd, timeout_ms:timeoutMs, encoding, login_shell:false
+    }, print, maxTokens)
+    if (!print) return fields(result)
   }
 
   const read = print => async (files, options = {}) => {
     const select = many(files)
     if (!select.length) return print ? g.text('[No files]\n') : []
-    const {before, after, offset, limit, encoding, maxTokens} = options
+    const {before, after, offset, limit, encoding, maxTokens = options.max_output_tokens} = options
     let cursor = print ? options.cursor : undefined
     const rows = []
     for (;;) {
@@ -57,7 +74,7 @@
         } else rows.push({...row})
       }
       const next = result.nextCursor
-      if (!next) return rows
+      if (!next) return rows.map(fields)
       if (!Number.isSafeInteger(next.index) || next.index < (cursor?.index ?? 0) ||
           (next.index === (cursor?.index ?? 0) && !(next.line > (cursor?.line ?? 0))))
         throw Error('Invalid read cursor')
@@ -68,19 +85,20 @@
   async function write(files) {
     const changes = many(files).map(f => {
       if (typeof f?.path !== 'string' || typeof f.text !== 'string') throw Error('Expected {path, text} in write')
-      if (('revision' in f || 'offset' in f || 'nextOffset' in f) &&
-          (typeof f.revision !== 'string' || (f.offset != null && f.offset !== 1) || f.nextOffset != null))
+      if (('revision' in f || 'offset' in f || 'nextOffset' in f || 'next_offset' in f) &&
+          (typeof f.revision !== 'string' || (f.offset != null && f.offset !== 1) ||
+            f.next_offset != null || f.nextOffset != null))
         throw Error('Expected a complete read of ' + f.path)
       return {path:f.path, text:f.text, revision:f.revision}
     })
-    if (!changes.length) return {count:0, fileCount:0, failed:0}
+    if (!changes.length) return fields({count:0, fileCount:0, failed:0})
     const result = await call('replace', {path:'.', changes}, false)
     const {count, fileCount, failed} = result
     const report = {count, fileCount, failed}
     if (result.failures?.length) report.failures = result.failures
     for (const key of ['aborted', 'unchanged', 'skipped', 'unreachable', 'truncated', 'dryRun'])
       if (result[key]) report[key] = result[key]
-    return report
+    return fields(report)
   }
 
   Object.assign(g, {

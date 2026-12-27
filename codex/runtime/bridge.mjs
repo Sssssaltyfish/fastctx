@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs'
 import {connect, createServer, constants} from 'node:http2'
 import {Duplex} from 'node:stream'
 import {fields, frame, get, message, replace} from './grpc.mjs'
+import {pythonBinding} from './python.mjs'
 export {probeBridge} from './probe-host.mjs'
 
 // Only ExecuteRequest.source changes. The host can cache tool definitions
@@ -17,8 +18,10 @@ function inject(input, prefix) {
   return frame(replace(request, 4, message(prefix, source)))
 }
 
-export async function openBridge({host, env, cwd, log = () => {}, onFailure = () => {}}) {
-  const prefix = readFileSync(new URL('./prelude.js', import.meta.url))
+export async function openBridge({host, env, cwd, python, log = () => {}, onFailure = () => {}}) {
+  const binding = python && pythonBinding(python)
+  const prefix = Buffer.concat([readFileSync(new URL('./prelude.js', import.meta.url)),
+    Buffer.from(binding?.source ?? '')])
   const proc = spawn(host, ['--listen', 'grpc+stdio://'], {
     env, cwd, windowsHide:true, stdio:['pipe', 'pipe', 'ignore']
   })
@@ -100,7 +103,7 @@ export async function openBridge({host, env, cwd, log = () => {}, onFailure = ()
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
     if (closed) throw Error('Bridge failed to start')
-    return {url:'http://127.0.0.1:' + server.address().port, close}
+    return {url:'http://127.0.0.1:' + server.address().port, close, pythonGuide:binding?.guide}
   } catch (error) {
     close()
     throw error
