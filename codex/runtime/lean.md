@@ -1,4 +1,5 @@
 ## Code Mode globals
+Try using `read`, `write`, and `run` for routine workspace operations. Compose them directly in Code Mode, or use `read_text` and `run_text` for direct inspection.
 Async in exec. Paths relative to cwd or absolute.
 ```ts
 // Git Bash. timeoutMs 1..240000, default 120000.
