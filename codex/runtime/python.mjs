@@ -46,7 +46,9 @@ function bindPython(executable, description, windows) {
         '$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n' +
         quote(code) + ' | & ' + python + '\nexit $LASTEXITCODE'
       : "printf '%s\\n' " + quote(code) + ' | ' + python
-    return exec({cmd, workdir, yield_time_ms, max_output_tokens, login:false})
+    // Match the native shell to the quoting rules even when the user changes defaults.
+    return exec({cmd, shell:windows ? 'powershell.exe' : '/bin/sh',
+      workdir, yield_time_ms, max_output_tokens, login:false})
   }
   g.tools = {...g.tools, exec_python}
   g.ALL_TOOLS = [...g.ALL_TOOLS, {name:'exec_python', description}]

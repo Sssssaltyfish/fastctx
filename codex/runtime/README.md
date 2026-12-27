@@ -8,14 +8,16 @@ This build targets text projects. It omits the PDF renderer and background jobs.
 The positional helpers keep their first argument. Use
 `run("pwd", {workdir: "src", timeout_ms: 5000})` and check `exit_code`
 and `timed_out`. Only the printing helpers take `max_output_tokens`.
-The experimental API uses one set of plain fields, including after object
+The API uses one set of plain fields, including after object
 spread and JSON serialization. When switching from lean, update scripts
 using cwd, timeoutMs, maxTokens or camelCase result fields. Load the new
 guide and runtime together.
 
-## Optional Python experiment
+## Optional Python helper
 
-Build the managed interpreter outside the project, then run
+Build the managed interpreter outside the project. For the tested Windows
+x64 CPython 3.15.3 environment, install the packages pinned in
+`requirements-windows.txt` into a dedicated venv. Then run
 `inspectPython(absoluteExecutable)` from `python.mjs` during installation.
 Run this once at the final location before making the environment read-only.
 It imports the required libraries, warms their local bytecode caches and
@@ -30,7 +32,7 @@ and emit python_unavailable. Omit the Python guide in that case.
 `tools.exec_python({code, workdir, yield_time_ms, max_output_tokens})`
 uses native exec_command. Read `output`, `exit_code`, and any `session_id`
 as usual. Continue reading a running command with tools.write_stdin.
-The wrapper assumes PowerShell on Windows and a POSIX shell elsewhere.
+The wrapper requests powershell.exe on Windows and /bin/sh elsewhere.
 It pipes UTF-8 source via stdin and runs the interpreter with -I -B -X utf8 -u.
 The shell adds a final newline. Omit source encoding declarations or use UTF-8.
 Use a project script for interactive input, local imports, or commands
