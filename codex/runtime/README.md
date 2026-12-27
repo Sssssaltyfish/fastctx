@@ -17,7 +17,10 @@ guide and runtime together.
 
 Build the managed interpreter outside the project, then run
 `inspectPython(absoluteExecutable)` from `python.mjs` during installation.
-It imports the required libraries and returns a JSON-serializable manifest.
+Run this once at the final location before making the environment read-only.
+It imports the required libraries, warms their local bytecode caches and
+returns a JSON-serializable manifest. Runtime -B reads existing caches
+without writing new ones. No shared writable cache is needed.
 Pass that verified manifest as the optional `python` argument to
 `openBridge` and prepend the returned `pythonGuide` to the developer
 instructions. Without a manifest the bridge provides no Python helper.
@@ -28,7 +31,8 @@ and emit python_unavailable. Omit the Python guide in that case.
 uses native exec_command. Read `output`, `exit_code`, and any `session_id`
 as usual. Continue reading a running command with tools.write_stdin.
 The wrapper assumes PowerShell on Windows and a POSIX shell elsewhere.
-It pipes source via stdin and runs the interpreter with -I -B -X utf8 -u.
+It pipes UTF-8 source via stdin and runs the interpreter with -I -B -X utf8 -u.
+The shell adds a final newline. Omit source encoding declarations or use UTF-8.
 Use a project script for interactive input, local imports, or commands
 too large for the native shell command line. The installer must enforce read-only
 permissions on the environment. The bridge does not change permissions.

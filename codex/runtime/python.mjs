@@ -2,7 +2,8 @@ import {isAbsolute} from 'node:path'
 import {statSync} from 'node:fs'
 import {execFileSync} from 'node:child_process'
 
-// Validate once at installation. Keep the interpreter and manifest together.
+// Run once before making the environment read-only. Let imports populate
+// their normal bytecode caches. Runtime -B still reads those caches.
 export function inspectPython(executable) {
   if (!isAbsolute(executable)) throw Error('Expected an absolute Python path')
   const probe = [
@@ -11,7 +12,7 @@ export function inspectPython(executable) {
     'for name in names: importlib.import_module(name)',
     'print(json.dumps(dict(version=platform.python_version(), modules=names)))',
   ].join('\n')
-  const result = execFileSync(executable, ['-I','-B','-X','utf8','-c',probe],
+  const result = execFileSync(executable, ['-I','-X','utf8','-c',probe],
     {windowsHide:true, timeout:60000, encoding:'utf8'})
   return {executable, ...JSON.parse(result)}
 }
@@ -26,7 +27,19 @@ function bindPython(executable, description, windows) {
     : s => "'" + s.replaceAll("'", "'\\''") + "'"
   const exec_python = async ({code, workdir, yield_time_ms, max_output_tokens, ...extra}) => {
     if (Object.keys(extra).length) throw TypeError('Unexpected exec_python option: ' + Object.keys(extra)[0])
-    if (typeof code !== 'string' || code.includes('\0')) throw TypeError('Expected Python source text')
+    if (typeof code !== 'string' || /[\0\ud800-\udfff]/u.test(code))
+      throw TypeError('Expected valid Unicode Python source without NUL')
+    // Windows PowerShell can supply its own BOM. Send UTF-8 source once,
+    // and don't let a source cookie reinterpret it as a legacy encoding.
+    code = code.replace(/^\uFEFF/, '')
+    for (const line of code.split(/\r\n?|\n/, 2)) {
+      if (!/^[ \t\f]*(?:#|$)/.test(line)) break
+      const encoding = /coding[:=][ \t]*([-\w.]+)/.exec(line)?.[1]
+      if (!encoding) continue
+      if (!/^utf[-_]?8(?:[-_]sig)?$/i.test(encoding))
+        throw TypeError('exec_python accepts UTF-8 source only')
+      break
+    }
     const python = quote(executable) + ' -I -B -X utf8 -u -'
     const cmd = windows
       ? "$ErrorActionPreference = 'Stop'\n" +
