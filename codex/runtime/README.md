@@ -8,8 +8,10 @@ This build targets text projects. It omits the PDF renderer and background jobs.
 The positional helpers keep their first argument. Use
 `run("pwd", {workdir: "src", timeout_ms: 5000})` and check `exit_code`
 and `timed_out`. Only the printing helpers take `max_output_tokens`.
-The old option and property names remain readable for existing threads.
-JSON serialization and object spreads use the new snake_case fields.
+The experimental API uses one set of plain fields, including after object
+spread and JSON serialization. When switching from lean, update scripts
+using cwd, timeoutMs, maxTokens or camelCase result fields. Load the new
+guide and runtime together.
 
 ## Optional Python experiment
 
@@ -19,7 +21,8 @@ It imports the required libraries and returns a JSON-serializable manifest.
 Pass that verified manifest as the optional `python` argument to
 `openBridge` and prepend the returned `pythonGuide` to the developer
 instructions. Without a manifest the bridge provides no Python helper.
-Include python.mjs with the other runtime files even when disabled.
+Missing Python bindings or an invalid manifest disable only this helper
+and emit python_unavailable. Omit the Python guide in that case.
 
 `tools.exec_python({code, workdir, yield_time_ms, max_output_tokens})`
 uses native exec_command. Read `output`, `exit_code`, and any `session_id`
@@ -27,7 +30,7 @@ as usual. Continue reading a running command with tools.write_stdin.
 The wrapper assumes PowerShell on Windows and a POSIX shell elsewhere.
 It pipes source via stdin and runs the interpreter with -I -B -X utf8 -u.
 Use a project script for interactive input, local imports, or commands
-longer than the Windows inline limit. The installer must enforce read-only
+too large for the native shell command line. The installer must enforce read-only
 permissions on the environment. The bridge does not change permissions.
 
 ## Launch

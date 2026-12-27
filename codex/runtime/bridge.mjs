@@ -4,7 +4,6 @@ import {readFileSync} from 'node:fs'
 import {connect, createServer, constants} from 'node:http2'
 import {Duplex} from 'node:stream'
 import {fields, frame, get, message, replace} from './grpc.mjs'
-import {pythonBinding} from './python.mjs'
 export {probeBridge} from './probe-host.mjs'
 
 // Only ExecuteRequest.source changes. The host can cache tool definitions
@@ -19,7 +18,15 @@ function inject(input, prefix) {
 }
 
 export async function openBridge({host, env, cwd, python, log = () => {}, onFailure = () => {}}) {
-  const binding = python && pythonBinding(python)
+  let binding
+  if (python) {
+    try {
+      const {pythonBinding} = await import('./python.mjs')
+      binding = pythonBinding(python)
+    } catch (error) {
+      log('python_unavailable', {reason:error.message})
+    }
+  }
   const prefix = Buffer.concat([readFileSync(new URL('./prelude.js', import.meta.url)),
     Buffer.from(binding?.source ?? '')])
   const proc = spawn(host, ['--listen', 'grpc+stdio://'], {

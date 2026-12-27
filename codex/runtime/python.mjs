@@ -1,4 +1,5 @@
 import {isAbsolute} from 'node:path'
+import {statSync} from 'node:fs'
 import {execFileSync} from 'node:child_process'
 
 // Validate once at installation. Keep the interpreter and manifest together.
@@ -19,7 +20,7 @@ export function inspectPython(executable) {
 function bindPython(executable, description, windows) {
   const g = globalThis
   const exec = g.tools?.exec_command
-  if (typeof exec !== 'function' || 'exec_python' in g.tools) return
+  if (typeof exec !== 'function' || !Array.isArray(g.ALL_TOOLS) || 'exec_python' in g.tools) return
   const quote = windows
     ? s => "'" + s.replace(/['\u2018-\u201b]/g, "'$&") + "'"
     : s => "'" + s.replaceAll("'", "'\\''") + "'"
@@ -28,11 +29,10 @@ function bindPython(executable, description, windows) {
     if (typeof code !== 'string' || code.includes('\0')) throw TypeError('Expected Python source text')
     const python = quote(executable) + ' -I -B -X utf8 -u -'
     const cmd = windows
-      ? '$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n' +
+      ? "$ErrorActionPreference = 'Stop'\n" +
+        '$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n' +
         quote(code) + ' | & ' + python + '\nexit $LASTEXITCODE'
       : "printf '%s\\n' " + quote(code) + ' | ' + python
-    if (windows && cmd.length > 30000)
-      throw RangeError('Script too long for Windows inline execution. Save it in the project and run the file instead.')
     return exec({cmd, workdir, yield_time_ms, max_output_tokens, login:false})
   }
   g.tools = {...g.tools, exec_python}
@@ -43,6 +43,7 @@ export function pythonBinding({executable, version, modules}) {
   if (!isAbsolute(executable) || !/^\d+\.\d+\.\d+$/.test(version) ||
       !Array.isArray(modules) || !modules.every(m => /^[a-zA-Z0-9_.]+$/.test(m)))
     throw Error('Invalid managed Python manifest')
+  if (!statSync(executable).isFile()) throw Error('Expected a Python executable file')
   const guide = 'For data analysis, charts and document processing, try tools.exec_python({code, workdir?, yield_time_ms?, max_output_tokens?}) ' +
     'with a one-off script in a fresh CPython ' + version + ' process. ' +
     'Preinstalled: ' + modules.join(', ') + '. Use the project interpreter for project work. ' +

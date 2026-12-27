@@ -27,40 +27,36 @@
     return result.structuredContent
   }
 
-  // Older threads can read the old properties without duplicating serialized output.
+  // Convert FastCtx's flat MCP records once at the Code Mode boundary.
   function fields(row) {
-    const out = {}
-    for (const [key, value] of Object.entries(row)) {
-      const name = key.replace(/[A-Z]/g, c => '_' + c.toLowerCase())
-      out[name] = value
-      if (name !== key) Object.defineProperty(out, key, {get: () => out[name]})
-    }
-    return out
+    return Object.fromEntries(Object.entries(row).map(([key, value]) =>
+      [key.replace(/[A-Z]/g, c => '_' + c.toLowerCase()), value]))
   }
 
   const run = print => async (cmd, options = {}) => {
-    const {workdir, timeout_ms, max_output_tokens, encoding,
-      cwd = workdir, timeoutMs = timeout_ms, maxTokens = max_output_tokens, ...extra} = options
+    const {workdir, timeout_ms, max_output_tokens, encoding, ...extra} = options
     if (typeof cmd !== 'string') throw TypeError('Expected run(cmd, options)')
-    if (timeoutMs !== undefined &&
-        (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 240000))
+    if (timeout_ms !== undefined &&
+        (!Number.isSafeInteger(timeout_ms) || timeout_ms < 1 || timeout_ms > 240000))
       throw RangeError('timeout_ms must be an integer in 1..240000')
     if (Object.keys(extra).length) throw Error('Unknown run option: ' + Object.keys(extra)[0])
     const result = await call('run', {
-      command:cmd, cwd, timeout_ms:timeoutMs, encoding, login_shell:false
-    }, print, maxTokens)
+      command:cmd, cwd:workdir, timeout_ms, encoding, login_shell:false
+    }, print, max_output_tokens)
     if (!print) return fields(result)
   }
 
   const read = print => async (files, options = {}) => {
     const select = many(files)
+    const {before, after, offset, limit, encoding, max_output_tokens, cursor: start, ...extra} = options
+    if (Object.keys(extra).length) throw Error('Unknown read option: ' + Object.keys(extra)[0])
+    if (!print && start !== undefined) throw Error('cursor applies only to read_text')
     if (!select.length) return print ? g.text('[No files]\n') : []
-    const {before, after, offset, limit, encoding, maxTokens = options.max_output_tokens} = options
-    let cursor = print ? options.cursor : undefined
+    let cursor = start
     const rows = []
     for (;;) {
       const result = await call('inspect_local_file',
-        {select, before, after, offset, limit, encoding, cursor}, print, maxTokens)
+        {select, before, after, offset, limit, encoding, cursor}, print, max_output_tokens)
       if (print) return
       for (const [i, row] of result.files.entries()) {
         if (row.error) throw Error(row.path + ': ' + row.error)
@@ -85,9 +81,9 @@
   async function write(files) {
     const changes = many(files).map(f => {
       if (typeof f?.path !== 'string' || typeof f.text !== 'string') throw Error('Expected {path, text} in write')
-      if (('revision' in f || 'offset' in f || 'nextOffset' in f || 'next_offset' in f) &&
-          (typeof f.revision !== 'string' || (f.offset != null && f.offset !== 1) ||
-            f.next_offset != null || f.nextOffset != null))
+      if ('nextOffset' in f) throw Error('Read the file again with the current read helper')
+      if (('revision' in f || 'offset' in f || 'next_offset' in f) &&
+          (typeof f.revision !== 'string' || (f.offset != null && f.offset !== 1) || f.next_offset != null))
         throw Error('Expected a complete read of ' + f.path)
       return {path:f.path, text:f.text, revision:f.revision}
     })
