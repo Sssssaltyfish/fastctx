@@ -201,7 +201,11 @@ impl FastShell {
             Ok(encoding) => encoding,
             Err(error) => return ToolResponse::error(error),
         };
-        let cwd = match resolve_cwd(request.cwd.as_deref(), self.session.environment.cwd()) {
+        let cwd = match resolve_cwd(
+            request.cwd.as_deref(),
+            self.session.environment.cwd(),
+            self.session.environment.var("FASTCTX_PTC").as_deref() == Ok("1"),
+        ) {
             Ok(cwd) => cwd,
             Err(error) => return ToolResponse::error(error),
         };
@@ -241,7 +245,11 @@ impl FastShell {
             Ok(encoding) => encoding,
             Err(error) => return ToolResponse::error(error),
         };
-        let cwd = match resolve_cwd(request.cwd.as_deref(), self.session.environment.cwd()) {
+        let cwd = match resolve_cwd(
+            request.cwd.as_deref(),
+            self.session.environment.cwd(),
+            false,
+        ) {
             Ok(cwd) => cwd,
             Err(error) => return ToolResponse::error(error),
         };
@@ -345,11 +353,17 @@ fn invalid_timeout(timeout_ms: u64) -> ToolResponse {
     ))
 }
 
-fn resolve_cwd(input: Option<&str>, session_cwd: &std::path::Path) -> Result<PathBuf, String> {
+fn resolve_cwd(
+    input: Option<&str>,
+    session_cwd: &std::path::Path,
+    allow_relative: bool,
+) -> Result<PathBuf, String> {
     let path = match input {
         Some(input) => {
-            let path = parse_input_path(input);
-            if !path.is_absolute() {
+            let mut path = parse_input_path(input);
+            if allow_relative && crate::paths::is_session_relative(&path) {
+                path = session_cwd.join(path);
+            } else if !path.is_absolute() {
                 return Err("The cwd parameter must be an absolute path.".to_string());
             }
             if !path.exists() {

@@ -19,6 +19,7 @@ include = [
     "/README.zh-CN.md",
     "/CODEX.md",
     "/codex/ptc/**",
+    "/codex/runtime/**",
     "/LICENSE-APACHE",
     "/NOTICE",
     "/THIRD_PARTY_LICENSES.md",

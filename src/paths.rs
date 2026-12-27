@@ -18,18 +18,21 @@ pub(crate) fn session_path(path: PathBuf) -> Result<PathBuf, String> {
     if path.is_absolute() {
         return Ok(path);
     }
-    if path.as_os_str().is_empty()
-        || path.has_root()
-        || matches!(
-            path.components().next(),
-            Some(std::path::Component::Prefix(_))
-        )
-    {
+    if !is_session_relative(&path) {
         return Err("Expected a nonempty session-relative or absolute path.".into());
     }
     crate::session::current_dir()
         .map(|cwd| cwd.join(path))
         .map_err(|e| format!("Cannot access the session working directory: {e}"))
+}
+
+pub(crate) fn is_session_relative(path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && !path.has_root()
+        && !matches!(
+            path.components().next(),
+            Some(std::path::Component::Prefix(_))
+        )
 }
 
 pub(crate) fn local_target(input: &str) -> Result<PathBuf, String> {

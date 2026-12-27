@@ -181,6 +181,13 @@ impl FastCtxServer {
             route.attr.input_schema = Arc::new(crate::tool_schema::normalize_published_schema(
                 &route.attr.input_schema,
             ));
+            if route.attr.name == "run"
+                && session.environment.var("FASTCTX_PTC").as_deref() == Ok("1")
+            {
+                let schema = Arc::make_mut(&mut route.attr.input_schema);
+                schema["properties"]["cwd"]["description"] =
+                    "Absolute path or session-relative. Defaults to session cwd.".into();
+            }
             if session.environment.var("FASTCTX_STRUCTURED").as_deref() == Ok("1") {
                 let schema = Arc::make_mut(&mut route.attr.input_schema);
                 let properties = schema
@@ -397,13 +404,13 @@ impl ServerHandler for FastCtxServer {
                 env!("CARGO_PKG_NAME"),
                 env!("CARGO_PKG_VERSION"),
             ))
-            // 2026-07-24: hosts render these instructions as the tool namespace's one-line
-            // blurb and may keep only its first line and first 250 characters, so this text
-            // has to introduce the toolset within that budget. Behavioural rules belong in
-            // the host guidance file, which has no such limit.
-            .with_instructions(crate::model_guidance::server_instructions(
-                self.options.enable_shell,
-            ))
+            .with_instructions(
+                if self.session.environment.var("FASTCTX_PTC").as_deref() == Ok("1") {
+                    include_str!("../codex/runtime/lean.md").trim().to_owned()
+                } else {
+                    crate::model_guidance::server_instructions(self.options.enable_shell)
+                },
+            )
     }
 
     // The three `resources/*` methods stay on the rmcp defaults on purpose: both list methods

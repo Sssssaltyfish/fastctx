@@ -298,6 +298,20 @@ fn structured(
                 _ => return ToolResponse::error("Unexpected non-text selection result."),
             },
         };
+        // Use the same reversible spelling that write accepts. Keep the native
+        // absolute path for I/O and account for the returned path before paging.
+        if crate::ptc_display::enabled() {
+            let encoded = crate::path_codec::display_path(&path);
+            let shown = if path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+            {
+                encoded.as_str()
+            } else {
+                crate::ptc_display::path(&encoded)
+            };
+            row["path"] = json!(shown);
+        }
         let mut size = json_len(&row) + 1;
         if size > remaining {
             if !files.is_empty() {
